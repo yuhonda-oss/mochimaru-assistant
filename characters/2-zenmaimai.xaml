@@ -1,0 +1,184 @@
+﻿<Canvas xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
+        Width="170" Height="164" Tag="ぜんまいまい">
+  <Canvas.Resources>
+    <SolidColorBrush x:Key="Ink" Color="#35323C"/>
+    <SolidColorBrush x:Key="Steel" Color="#77757F"/>
+    <SolidColorBrush x:Key="Light" Color="#C9C6C4"/>
+    <SolidColorBrush x:Key="Glow" Color="#FFD77A"/>
+    <LinearGradientBrush x:Key="Hazard" MappingMode="Absolute" StartPoint="0,0" EndPoint="7,7" SpreadMethod="Repeat">
+      <GradientStop Color="#FFD071" Offset="0"/>
+      <GradientStop Color="#FFD071" Offset="0.5"/>
+      <GradientStop Color="#35323C" Offset="0.5"/>
+      <GradientStop Color="#35323C" Offset="1"/>
+    </LinearGradientBrush>
+
+    <!-- 配色: Palette.番号.表示名。メニューの「いろ」に並ぶ -->
+    <ResourceDictionary x:Key="Palette.1.マスタード">
+      <LinearGradientBrush x:Key="Armor" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#FFD071" Offset="0"/>
+        <GradientStop Color="#F0AC3C" Offset="0.55"/>
+        <GradientStop Color="#D58A27" Offset="1"/>
+      </LinearGradientBrush>
+      <SolidColorBrush x:Key="Accent" Color="#E2694F"/>
+      <SolidColorBrush x:Key="Seam" Color="#A96A1C"/>
+      <SolidColorBrush x:Key="Rivet" Color="#8A5516"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Palette.2.ガンメタル × オレンジ">
+      <LinearGradientBrush x:Key="Armor" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#9CA1AE" Offset="0"/>
+        <GradientStop Color="#6B707D" Offset="0.55"/>
+        <GradientStop Color="#4A4E5A" Offset="1"/>
+      </LinearGradientBrush>
+      <SolidColorBrush x:Key="Accent" Color="#FF8A3C"/>
+      <SolidColorBrush x:Key="Seam" Color="#383B45"/>
+      <SolidColorBrush x:Key="Rivet" Color="#2D3038"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Palette.3.しろ × あか">
+      <LinearGradientBrush x:Key="Armor" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#FFFFFF" Offset="0"/>
+        <GradientStop Color="#EFECE9" Offset="0.55"/>
+        <GradientStop Color="#CDC7C4" Offset="1"/>
+      </LinearGradientBrush>
+      <SolidColorBrush x:Key="Accent" Color="#D93A3A"/>
+      <SolidColorBrush x:Key="Seam" Color="#A9A19D"/>
+      <SolidColorBrush x:Key="Rivet" Color="#8F8783"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Palette.4.ふかみどり">
+      <LinearGradientBrush x:Key="Armor" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#86AB72" Offset="0"/>
+        <GradientStop Color="#567C49" Offset="0.55"/>
+        <GradientStop Color="#3A5A34" Offset="1"/>
+      </LinearGradientBrush>
+      <SolidColorBrush x:Key="Accent" Color="#E8A63D"/>
+      <SolidColorBrush x:Key="Seam" Color="#2F4A2A"/>
+      <SolidColorBrush x:Key="Rivet" Color="#233A1C"/>
+    </ResourceDictionary>
+
+    <!-- セリフ: 書かなかったものは共通のセリフになる。{0} には番号などが入る -->
+    <sys:String x:Key="Say.Greeting">問い合わせ番号、入力求む！わくわく！</sys:String>
+    <sys:String x:Key="Say.Working">了解！番号 {0}、解析開始！</sys:String>
+    <sys:String x:Key="Say.Done">番号 {0}、任務完了！ほめてほめて！</sys:String>
+    <sys:String x:Key="Say.Empty">番号が未入力だよ！ここに入れて入れて！</sys:String>
+    <sys:String x:Key="Say.Invalid">むむっ、番号の形式が合わないよ？もう一回！</sys:String>
+    <sys:String x:Key="Say.Failed">異常発生！終了コード {0} だって…</sys:String>
+    <sys:String x:Key="Say.Cancelled">緊急停止！作業を中止したよ。</sys:String>
+    <sys:String x:Key="Say.TimedOut">{0}秒たっても終わらない…安全のため停止したよ。</sys:String>
+    <sys:String x:Key="Say.CannotRun">起動できないよ〜。設定を点検してほしいな。</sys:String>
+
+    <!-- 処理中だけ動くギミック -->
+    <Storyboard x:Key="WorkMotion" Timeline.DesiredFrameRate="20">
+      <DoubleAnimation Storyboard.TargetName="GearTurn" Storyboard.TargetProperty="Angle"
+                       From="0" To="360" Duration="0:0:4" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="SpringTurn" Storyboard.TargetProperty="Angle"
+                       From="0" To="-360" Duration="0:0:1.2" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="TrackTeeth" Storyboard.TargetProperty="StrokeDashOffset"
+                       From="0" To="1.6" Duration="0:0:0.4" RepeatBehavior="Forever"/>
+      <DoubleAnimationUsingKeyFrames Storyboard.TargetName="LampLeft" Storyboard.TargetProperty="Opacity"
+                                     Duration="0:0:0.6" RepeatBehavior="Forever">
+        <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="1"/>
+        <DiscreteDoubleKeyFrame KeyTime="0:0:0.3" Value="0"/>
+      </DoubleAnimationUsingKeyFrames>
+      <DoubleAnimationUsingKeyFrames Storyboard.TargetName="LampRight" Storyboard.TargetProperty="Opacity"
+                                     Duration="0:0:0.6" RepeatBehavior="Forever">
+        <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="0"/>
+        <DiscreteDoubleKeyFrame KeyTime="0:0:0.3" Value="1"/>
+      </DoubleAnimationUsingKeyFrames>
+    </Storyboard>
+  </Canvas.Resources>
+
+  <!-- ゼンマイの巻きハンドル -->
+  <Path Data="M 132,52 L 149,32" Stroke="{StaticResource Ink}" StrokeThickness="12"/>
+  <Path Data="M 132,52 L 149,32" Stroke="{StaticResource Light}" StrokeThickness="6"/>
+  <Path Data="M 138,20 L 161,40" Stroke="{StaticResource Ink}" StrokeThickness="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+  <Path Data="M 138,20 L 161,40" Stroke="{DynamicResource Accent}" StrokeThickness="8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+
+  <!-- 履帯 -->
+  <Path x:Name="TrackTeeth" Data="M 30,130 L 150,130 C 166,130 166,144 157,150 L 148,158 L 32,158 L 21,150 C 12,142 16,130 30,130 Z"
+        Stroke="{StaticResource Ink}" StrokeThickness="7" StrokeDashArray="1,0.6"/>
+  <Path Data="M 30,132 L 150,132 C 162,132 162,143 155,148 L 146,156 L 34,156 L 23,148 C 16,142 18,132 30,132 Z"
+        Fill="#55525D" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Ellipse Canvas.Left="23" Canvas.Top="134" Width="18" Height="18" Fill="{StaticResource Light}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Ellipse Canvas.Left="138" Canvas.Top="134" Width="18" Height="18" Fill="{StaticResource Light}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Ellipse Canvas.Left="29" Canvas.Top="140" Width="6" Height="6" Fill="{StaticResource Ink}"/>
+  <Ellipse Canvas.Left="144" Canvas.Top="140" Width="6" Height="6" Fill="{StaticResource Ink}"/>
+  <Ellipse Canvas.Left="49" Canvas.Top="142" Width="13" Height="13" Fill="{StaticResource Steel}" Stroke="{StaticResource Ink}" StrokeThickness="2.5"/>
+  <Ellipse Canvas.Left="71" Canvas.Top="142" Width="13" Height="13" Fill="{StaticResource Steel}" Stroke="{StaticResource Ink}" StrokeThickness="2.5"/>
+  <Ellipse Canvas.Left="93" Canvas.Top="142" Width="13" Height="13" Fill="{StaticResource Steel}" Stroke="{StaticResource Ink}" StrokeThickness="2.5"/>
+  <Ellipse Canvas.Left="115" Canvas.Top="142" Width="13" Height="13" Fill="{StaticResource Steel}" Stroke="{StaticResource Ink}" StrokeThickness="2.5"/>
+
+  <!-- 車体と警告ストライプ -->
+  <Path Data="M 30,112 L 146,112 L 163,126 L 158,139 L 26,139 L 20,126 Z" Fill="{StaticResource Steel}"
+        Stroke="{StaticResource Ink}" StrokeThickness="3.5" StrokeLineJoin="Round"/>
+  <Rectangle Canvas.Left="76" Canvas.Top="129" Width="64" Height="7" Fill="{StaticResource Hazard}"/>
+  <Path Data="M 147,119 L 154,125 M 143,121 L 150,127" Stroke="{StaticResource Ink}" StrokeThickness="2"/>
+
+  <!-- 歯車の殻: 歯と継ぎ目とリベットだけ回し、光の当たり方は固定 -->
+  <Ellipse Canvas.Left="64" Canvas.Top="38" Width="84" Height="84" Fill="{DynamicResource Armor}" Stroke="{StaticResource Ink}" StrokeThickness="3.5"/>
+  <Canvas>
+    <Canvas.RenderTransform><RotateTransform x:Name="GearTurn" CenterX="106" CenterY="80"/></Canvas.RenderTransform>
+  <Ellipse Canvas.Left="58.5" Canvas.Top="32.5" Width="95" Height="95" Stroke="{StaticResource Ink}" StrokeThickness="9" StrokeDashArray="1,1"/>
+  <Path Data="M 106,40 L 106,54 M 106,106 L 106,120 M 132,80 L 146,80 M 78,52 L 88,62 M 134,52 L 124,62 M 134,108 L 124,98 M 78,108 L 88,98"
+        Stroke="{DynamicResource Seam}" StrokeThickness="2"/>
+  <!-- リベット: 長さ 0 の点線を丸い端で描く -->
+  <Ellipse Canvas.Left="70" Canvas.Top="44" Width="72" Height="72" Stroke="{DynamicResource Rivet}" StrokeThickness="4"
+           StrokeDashArray="0,3.34" StrokeDashCap="Round"/>
+  </Canvas>
+  <!-- 中のゼンマイが見える窓 -->
+  <Ellipse Canvas.Left="78" Canvas.Top="52" Width="56" Height="56" Fill="{StaticResource Ink}" Stroke="{StaticResource Light}" StrokeThickness="3"/>
+  <Canvas>
+    <Canvas.RenderTransform><RotateTransform x:Name="SpringTurn" CenterX="106" CenterY="80"/></Canvas.RenderTransform>
+  <Path Data="M 106,80 A 4.5,4.5 0 0 1 115,80 A 9,9 0 0 1 97,80 A 13.5,13.5 0 0 1 124,80 A 18,18 0 0 1 88,80 A 19.5,19.5 0 0 1 127,80"
+        Stroke="#FF9A57" StrokeThickness="3.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+  </Canvas>
+  <Ellipse Canvas.Left="102" Canvas.Top="76" Width="8" Height="8" Fill="{StaticResource Light}"/>
+
+  <!-- 触角センサー -->
+  <Path Data="M 26,62 L 20,50 L 25,38 M 58,62 L 64,50 L 60,36" Stroke="{StaticResource Ink}" StrokeThickness="7" StrokeLineJoin="Round"/>
+  <Path Data="M 26,62 L 20,50 L 25,38 M 58,62 L 64,50 L 60,36" Stroke="{StaticResource Light}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+  <Ellipse Canvas.Left="16" Canvas.Top="46" Width="8" Height="8" Fill="{StaticResource Steel}" Stroke="{StaticResource Ink}" StrokeThickness="2"/>
+  <Ellipse Canvas.Left="60" Canvas.Top="46" Width="8" Height="8" Fill="{StaticResource Steel}" Stroke="{StaticResource Ink}" StrokeThickness="2"/>
+  <Rectangle Canvas.Left="17" Canvas.Top="25" Width="16" Height="15" RadiusX="4" RadiusY="4" Fill="{DynamicResource Accent}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Rectangle Canvas.Left="52" Canvas.Top="23" Width="16" Height="15" RadiusX="4" RadiusY="4" Fill="{DynamicResource Accent}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Path Data="M 21,30 L 26,30 M 56,28 L 61,28" Stroke="#FFD9CC" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+
+  <Rectangle x:Name="LampLeft" Opacity="0" Canvas.Left="18.5" Canvas.Top="26.5" Width="13" Height="12" RadiusX="3" RadiusY="3" Fill="#FFF6B8"/>
+  <Rectangle x:Name="LampRight" Opacity="0" Canvas.Left="53.5" Canvas.Top="24.5" Width="13" Height="12" RadiusX="3" RadiusY="3" Fill="#FFF6B8"/>
+
+  <!-- 頭の装甲 -->
+  <Path Data="M 18,60 L 68,60 L 84,73 L 84,104 L 72,119 L 16,119 L 4,104 L 4,73 Z" Fill="{DynamicResource Armor}"
+        Stroke="{StaticResource Ink}" StrokeThickness="3.5" StrokeLineJoin="Round"/>
+  <Path Data="M 34,60 L 38,68 L 50,68 L 54,60" Fill="{DynamicResource Accent}" Stroke="{StaticResource Ink}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+  <Path Data="M 18,71 L 70,71 L 77,78 L 77,100 L 69,109 L 19,109 L 11,100 L 11,78 Z" Fill="#2B2934"
+        Stroke="{StaticResource Steel}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+  <Path Data="M 19,75 L 30,75 L 17,90 L 15,90 L 15,79 Z" Fill="#4A4758"/>
+  <Ellipse Canvas.Left="15" Canvas.Top="63" Width="4" Height="4" Fill="{DynamicResource Rivet}"/>
+  <Ellipse Canvas.Left="68" Canvas.Top="63" Width="4" Height="4" Fill="{DynamicResource Rivet}"/>
+  <Ellipse Canvas.Left="13" Canvas.Top="111" Width="4" Height="4" Fill="{DynamicResource Rivet}"/>
+  <Ellipse Canvas.Left="71" Canvas.Top="111" Width="4" Height="4" Fill="{DynamicResource Rivet}"/>
+
+  <Canvas x:Name="EyesNormal">
+    <Canvas.RenderTransform><ScaleTransform x:Name="EyeScale" CenterY="86"/></Canvas.RenderTransform>
+    <Rectangle Canvas.Left="26" Canvas.Top="79" Width="10" Height="14" RadiusX="3" RadiusY="3" Fill="{StaticResource Glow}"/>
+    <Rectangle Canvas.Left="52" Canvas.Top="79" Width="10" Height="14" RadiusX="3" RadiusY="3" Fill="{StaticResource Glow}"/>
+  </Canvas>
+  <Path x:Name="EyesHappy" Visibility="Collapsed" Data="M 24,90 L 31,81 L 38,90 M 50,90 L 57,81 L 64,90"
+        Stroke="{StaticResource Glow}" StrokeThickness="4.5" StrokeLineJoin="Miter"/>
+  <Path x:Name="EyesSad" Visibility="Collapsed" Data="M 26,80 L 36,90 M 36,80 L 26,90 M 52,80 L 62,90 M 62,80 L 52,90"
+        Stroke="#FF8A72" StrokeThickness="4.5"/>
+
+  <Path x:Name="MouthNormal" Data="M 38,98 L 41,101 L 47,101 L 50,98" Stroke="{StaticResource Glow}" StrokeThickness="3" StrokeLineJoin="Round"/>
+  <Path x:Name="MouthHappy" Visibility="Collapsed" Data="M 36,95 L 52,95 L 48,104 L 40,104 Z" Fill="{StaticResource Glow}"/>
+  <Path x:Name="MouthSad" Visibility="Collapsed" Data="M 34,102 L 39,97 L 44,102 L 49,97 L 54,102" Stroke="#FF8A72" StrokeThickness="3" StrokeLineJoin="Round"/>
+
+  <!-- 関節アームとお手紙 -->
+  <Path Data="M 12,116 L 9,130 L 25,134 M 78,116 L 81,130 L 65,134" Stroke="{StaticResource Ink}" StrokeThickness="9" StrokeLineJoin="Round"/>
+  <Path Data="M 12,116 L 9,130 L 25,134 M 78,116 L 81,130 L 65,134" Stroke="{StaticResource Light}" StrokeThickness="4" StrokeLineJoin="Round"/>
+  <Ellipse Canvas.Left="4" Canvas.Top="125" Width="11" Height="11" Fill="{DynamicResource Accent}" Stroke="{StaticResource Ink}" StrokeThickness="2.5"/>
+  <Ellipse Canvas.Left="75" Canvas.Top="125" Width="11" Height="11" Fill="{DynamicResource Accent}" Stroke="{StaticResource Ink}" StrokeThickness="2.5"/>
+  <Rectangle Canvas.Left="28" Canvas.Top="122" Width="34" Height="23" RadiusX="2" RadiusY="2" Fill="White" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Path Data="M 30,124 L 45,135 L 60,124" Stroke="{StaticResource Ink}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+  <Path Data="M 22,127 L 33,129 L 33,133 L 27,134 L 33,136 L 33,140 L 22,141 Z M 68,127 L 57,129 L 57,133 L 63,134 L 57,136 L 57,140 L 68,141 Z"
+        Fill="{StaticResource Steel}" Stroke="{StaticResource Ink}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+</Canvas>

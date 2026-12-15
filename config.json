@@ -1,0 +1,11 @@
+{
+  "scriptPath": "scripts\\sample-inquiry.ps1",
+  "parameterName": "CaseNumber",
+  "extraArguments": [],
+  "inputPattern": "^[0-9A-Za-z][0-9A-Za-z-]{0,31}$",
+  "inputHint": "例: 11111111111111",
+  "powershellPath": "powershell.exe",
+  "executionPolicy": "RemoteSigned",
+  "timeoutSeconds": 120,
+  "outputEncoding": ""
+}

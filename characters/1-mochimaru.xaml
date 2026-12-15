@@ -1,0 +1,134 @@
+﻿<Canvas xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="170" Height="164" Tag="もちまる">
+  <Canvas.Resources>
+    <SolidColorBrush x:Key="Ink" Color="#5B4336"/>
+
+    <!-- 配色: Palette.番号.表示名。メニューの「いろ」に並ぶ -->
+    <ResourceDictionary x:Key="Palette.1.しろもち">
+      <RadialGradientBrush x:Key="Skin" GradientOrigin="0.4,0.25" Center="0.45,0.4" RadiusX="0.75" RadiusY="0.75">
+        <GradientStop Color="#FFFFFF" Offset="0"/>
+        <GradientStop Color="#FFF8EC" Offset="0.6"/>
+        <GradientStop Color="#FFE9D2" Offset="1"/>
+      </RadialGradientBrush>
+      <SolidColorBrush x:Key="Hand" Color="#FFF8EC"/>
+      <SolidColorBrush x:Key="Foot" Color="#FFE9D2"/>
+      <SolidColorBrush x:Key="Cheek" Color="#FFB9B0"/>
+      <SolidColorBrush x:Key="Headset" Color="#F08A7B"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Palette.2.さくらもち">
+      <RadialGradientBrush x:Key="Skin" GradientOrigin="0.4,0.25" Center="0.45,0.4" RadiusX="0.75" RadiusY="0.75">
+        <GradientStop Color="#FFF3F5" Offset="0"/>
+        <GradientStop Color="#FFD9E0" Offset="0.6"/>
+        <GradientStop Color="#F9B9C6" Offset="1"/>
+      </RadialGradientBrush>
+      <SolidColorBrush x:Key="Hand" Color="#FFD9E0"/>
+      <SolidColorBrush x:Key="Foot" Color="#F9B9C6"/>
+      <SolidColorBrush x:Key="Cheek" Color="#F58FA3"/>
+      <SolidColorBrush x:Key="Headset" Color="#C95F7E"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Palette.3.よもぎもち">
+      <RadialGradientBrush x:Key="Skin" GradientOrigin="0.4,0.25" Center="0.45,0.4" RadiusX="0.75" RadiusY="0.75">
+        <GradientStop Color="#EEF6DC" Offset="0"/>
+        <GradientStop Color="#CFE3AE" Offset="0.6"/>
+        <GradientStop Color="#A9C982" Offset="1"/>
+      </RadialGradientBrush>
+      <SolidColorBrush x:Key="Hand" Color="#CFE3AE"/>
+      <SolidColorBrush x:Key="Foot" Color="#A9C982"/>
+      <SolidColorBrush x:Key="Cheek" Color="#F3AE9A"/>
+      <SolidColorBrush x:Key="Headset" Color="#8A6A4F"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Palette.4.きなこもち">
+      <RadialGradientBrush x:Key="Skin" GradientOrigin="0.4,0.25" Center="0.45,0.4" RadiusX="0.75" RadiusY="0.75">
+        <GradientStop Color="#FFF2CF" Offset="0"/>
+        <GradientStop Color="#F3D798" Offset="0.6"/>
+        <GradientStop Color="#DDB265" Offset="1"/>
+      </RadialGradientBrush>
+      <SolidColorBrush x:Key="Hand" Color="#F3D798"/>
+      <SolidColorBrush x:Key="Foot" Color="#DDB265"/>
+      <SolidColorBrush x:Key="Cheek" Color="#F0997A"/>
+      <SolidColorBrush x:Key="Headset" Color="#5F8F86"/>
+    </ResourceDictionary>
+
+    <!-- 処理中だけ動く: もちもち伸び縮み、葉っぱ、マイクのランプ -->
+    <Storyboard x:Key="WorkMotion" Timeline.DesiredFrameRate="20">
+      <DoubleAnimation Storyboard.TargetName="Squish" Storyboard.TargetProperty="ScaleX"
+                       From="0.95" To="1.07" Duration="0:0:0.35" AutoReverse="True" RepeatBehavior="Forever">
+        <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>
+      </DoubleAnimation>
+      <DoubleAnimation Storyboard.TargetName="Squish" Storyboard.TargetProperty="ScaleY"
+                       From="1.06" To="0.86" Duration="0:0:0.35" AutoReverse="True" RepeatBehavior="Forever">
+        <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>
+      </DoubleAnimation>
+      <DoubleAnimation Storyboard.TargetName="LeafSway" Storyboard.TargetProperty="Angle"
+                       From="-14" To="14" Duration="0:0:0.35" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimationUsingKeyFrames Storyboard.TargetName="MicLamp" Storyboard.TargetProperty="Opacity"
+                                     Duration="0:0:0.7" RepeatBehavior="Forever">
+        <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="1"/>
+        <DiscreteDoubleKeyFrame KeyTime="0:0:0.35" Value="0"/>
+      </DoubleAnimationUsingKeyFrames>
+    </Storyboard>
+  </Canvas.Resources>
+  <Canvas.RenderTransform><ScaleTransform x:Name="Squish" CenterX="85" CenterY="158"/></Canvas.RenderTransform>
+
+  <!-- 足 -->
+  <Ellipse Canvas.Left="50" Canvas.Top="143" Width="28" Height="16" Fill="{DynamicResource Foot}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Ellipse Canvas.Left="92" Canvas.Top="143" Width="28" Height="16" Fill="{DynamicResource Foot}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+
+  <!-- 葉っぱ -->
+  <Canvas>
+    <Canvas.RenderTransform><RotateTransform x:Name="LeafSway" CenterX="85" CenterY="42"/></Canvas.RenderTransform>
+  <Path Data="M 85,42 C 84,34 86,28 85,21" Stroke="#5E8C4A" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+  <Path Data="M 85,23 C 76,5 58,5 52,14 C 60,27 74,29 85,23 Z" Fill="#9CCB7A" Stroke="{StaticResource Ink}" StrokeThickness="3" StrokeLineJoin="Round"/>
+  <Path Data="M 85,23 C 91,3 111,1 119,10 C 113,25 98,29 85,23 Z" Fill="#B4DB90" Stroke="{StaticResource Ink}" StrokeThickness="3" StrokeLineJoin="Round"/>
+  </Canvas>
+
+  <!-- 体 -->
+  <Path Data="M 22,116 C 14,70 45,38 85,38 C 125,38 156,70 148,116 C 146,146 118,152 85,152 C 52,152 24,146 22,116 Z"
+        Fill="{DynamicResource Skin}" Stroke="{StaticResource Ink}" StrokeThickness="3.5"/>
+
+  <!-- ヘッドセット -->
+  <Path Data="M 20,90 C 24,20 146,20 150,90" Stroke="{StaticResource Ink}" StrokeThickness="10"/>
+  <Path Data="M 20,90 C 24,20 146,20 150,90" Stroke="{DynamicResource Headset}" StrokeThickness="5"/>
+  <Path Data="M 20,108 C 20,121 30,124 40,121" Stroke="{StaticResource Ink}" StrokeThickness="3.5"/>
+  <Ellipse Canvas.Left="37" Canvas.Top="115" Width="12" Height="11" Fill="{StaticResource Ink}"/>
+  <Ellipse x:Name="MicLamp" Opacity="0" Canvas.Left="40" Canvas.Top="117.5" Width="6" Height="6" Fill="#8BE08A"/>
+  <Rectangle Canvas.Left="9" Canvas.Top="79" Width="20" Height="33" RadiusX="9" RadiusY="9" Fill="{DynamicResource Headset}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Rectangle Canvas.Left="141" Canvas.Top="79" Width="20" Height="33" RadiusX="9" RadiusY="9" Fill="{DynamicResource Headset}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+
+  <!-- ほっぺ -->
+  <Ellipse Canvas.Left="40" Canvas.Top="98" Width="18" Height="11" Fill="{DynamicResource Cheek}"/>
+  <Ellipse Canvas.Left="112" Canvas.Top="98" Width="18" Height="11" Fill="{DynamicResource Cheek}"/>
+
+  <!-- 目: ふつう -->
+  <Canvas x:Name="EyesNormal">
+    <Canvas.RenderTransform><ScaleTransform x:Name="EyeScale" CenterY="90"/></Canvas.RenderTransform>
+    <Ellipse Canvas.Left="57" Canvas.Top="83" Width="11" Height="14" Fill="{StaticResource Ink}"/>
+    <Ellipse Canvas.Left="102" Canvas.Top="83" Width="11" Height="14" Fill="{StaticResource Ink}"/>
+    <Ellipse Canvas.Left="59" Canvas.Top="85" Width="4" Height="4" Fill="White"/>
+    <Ellipse Canvas.Left="104" Canvas.Top="85" Width="4" Height="4" Fill="White"/>
+  </Canvas>
+  <!-- 目: にっこり -->
+  <Path x:Name="EyesHappy" Visibility="Collapsed" Data="M 55,93 Q 62,82 69,93 M 101,93 Q 108,82 115,93"
+        Stroke="{StaticResource Ink}" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+  <!-- 目: こまった -->
+  <Canvas x:Name="EyesSad" Visibility="Collapsed">
+    <Path Data="M 56,84 L 67,90 L 56,96 M 114,84 L 103,90 L 114,96" Stroke="{StaticResource Ink}" StrokeThickness="4"
+          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+    <Path Data="M 131,62 C 125,71 125,77 131,77 C 137,77 137,71 131,62 Z" Fill="#A9DBF2" Stroke="{StaticResource Ink}" StrokeThickness="2"/>
+  </Canvas>
+
+  <!-- 口 -->
+  <Path x:Name="MouthNormal" Data="M 76,99 C 76,107 85,107 85,100 C 85,107 94,107 94,99" Stroke="{StaticResource Ink}" StrokeThickness="3"
+        StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+  <Path x:Name="MouthHappy" Visibility="Collapsed" Data="M 75,99 Q 85,102 95,99 C 94,114 76,114 75,99 Z" Fill="#F08A7B"
+        Stroke="{StaticResource Ink}" StrokeThickness="3" StrokeLineJoin="Round"/>
+  <Path x:Name="MouthSad" Visibility="Collapsed" Data="M 75,107 Q 80,100 85,105 Q 90,110 95,103" Stroke="{StaticResource Ink}" StrokeThickness="3"
+        StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+
+  <!-- お手紙と手 -->
+  <Rectangle Canvas.Left="66" Canvas.Top="119" Width="38" Height="25" RadiusX="3" RadiusY="3" Fill="White" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Path Data="M 68,121 L 85,134 L 102,121" Stroke="{StaticResource Ink}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+  <Ellipse Canvas.Left="56" Canvas.Top="125" Width="17" Height="14" Fill="{DynamicResource Hand}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+  <Ellipse Canvas.Left="97" Canvas.Top="125" Width="17" Height="14" Fill="{DynamicResource Hand}" Stroke="{StaticResource Ink}" StrokeThickness="3"/>
+</Canvas>
