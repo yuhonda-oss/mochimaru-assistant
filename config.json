@@ -1,4 +1,5 @@
 {
+  "command": "",
   "scriptPath": "scripts\\sample-inquiry.ps1",
   "parameterName": "CaseNumber",
   "extraArguments": [],

@@ -38,6 +38,7 @@ $script:tray = $null
 # 実行のたびに読み直すので、config.json を編集しても再起動は不要
 function Get-AppConfig {
     $config = @{
+        command         = ''
         scriptPath      = ''
         parameterName   = ''
         extraArguments  = @()
@@ -54,7 +55,8 @@ function Get-AppConfig {
     foreach ($property in $json.PSObject.Properties) {
         if ($null -ne $property.Value) { $config[$property.Name] = $property.Value }
     }
-    if ([string]::IsNullOrWhiteSpace($config.scriptPath)) { throw 'config.json の scriptPath が空っぽだよ。' }
+    if (-not [string]::IsNullOrWhiteSpace($config.command)) { return $config }      # command があれば scriptPath は使わない
+    if ([string]::IsNullOrWhiteSpace($config.scriptPath)) { throw 'config.json の command と scriptPath が、どちらも空っぽだよ。' }
     $path = [Environment]::ExpandEnvironmentVariables($config.scriptPath)
     $config.scriptPath = [IO.Path]::GetFullPath([IO.Path]::Combine($AppRoot, $path))
     $config
@@ -80,17 +82,56 @@ function ConvertTo-QuotedArgument([string]$Value) {
     '"' + $escaped + '"'
 }
 
-function Start-InquiryScript([hashtable]$Config, [string]$Number) {
-    if (-not (Test-Path -LiteralPath $Config.scriptPath -PathType Leaf)) {
-        throw "スクリプトが見つからないよ。`n$($Config.scriptPath)"
+# 実行するファイルの場所を決める。command は PowerShell で打ったときと同じ順番で PATH から探す
+function Resolve-Target([hashtable]$Config) {
+    if ([string]::IsNullOrWhiteSpace($Config.command)) {
+        if (-not (Test-Path -LiteralPath $Config.scriptPath -PathType Leaf)) {
+            throw "スクリプトが見つからないよ。`n$($Config.scriptPath)"
+        }
+        return $Config.scriptPath
     }
-    # -File 渡しなので、番号はコードとしては評価されず、ただの文字列として届く
-    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', $Config.executionPolicy, '-File', $Config.scriptPath)
+    $name = $Config.command.Trim()
+    $found = Get-Command -Name $name -CommandType ExternalScript, Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $found) {
+        throw "コマンド「$name」が PATH に見つからないよ。`nPATH に登録したばかりなら、アシスタントを起動し直してみてね。"
+    }
+    $found.Path
+}
+
+# 起動するプログラムと引数を、ファイルの種類に合わせて組み立てる
+function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number) {
+    $values = @()
     if (-not [string]::IsNullOrWhiteSpace($Config.parameterName)) {
-        $arguments += '-' + $Config.parameterName.Trim().TrimStart('-')
+        $values += '-' + $Config.parameterName.Trim().TrimStart('-')
     }
-    $arguments += $Number
-    $arguments += @($Config.extraArguments)
+    $values += $Number
+    $values += @($Config.extraArguments)
+    $line = ($values | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' '
+
+    $extension = [IO.Path]::GetExtension($Target)
+    if ($extension -in '.exe', '.com') { return @{ FileName = $Target; Arguments = $line } }
+    if ($extension -in '.cmd', '.bat') {
+        # cmd.exe では記号が命令として働くことがあるので、含まれていたら実行しない
+        if ("$values" -match '[&|<>^%!"\r\n]') { throw 'この種類のコマンド（.cmd / .bat）には、& | < > ^ % ! " を渡せないよ。' }
+        return @{
+            FileName  = Join-Path $env:SystemRoot 'System32\cmd.exe'
+            Arguments = '/d /s /c ""{0}" {1}"' -f $Target, $line
+        }
+    }
+    if ($extension -eq '.ps1') {
+        # -File 渡しなので、番号はコードとしては評価されず、ただの文字列として届く
+        $options = '-NoProfile', '-NonInteractive', '-ExecutionPolicy', $Config.executionPolicy, '-File', $Target
+        return @{
+            FileName  = [Environment]::ExpandEnvironmentVariables($Config.powershellPath)
+            Arguments = (($options | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' ') + ' ' + $line
+        }
+    }
+    throw "この種類のファイルは実行できないよ（.ps1 / .cmd / .bat / .exe だけ）。`n$Target"
+}
+
+function Start-InquiryScript([hashtable]$Config, [string]$Number) {
+    $target = Resolve-Target $Config
+    $launch = Get-LaunchCommand $Config $target $Number
 
     if ([string]::IsNullOrWhiteSpace($Config.outputEncoding)) {
         $codePage = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP
@@ -99,9 +140,11 @@ function Start-InquiryScript([hashtable]$Config, [string]$Number) {
     else { $encoding = [Text.Encoding]::GetEncoding($Config.outputEncoding) }
 
     $info = New-Object Diagnostics.ProcessStartInfo
-    $info.FileName = [Environment]::ExpandEnvironmentVariables($Config.powershellPath)
-    $info.Arguments = ($arguments | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' '
-    $info.WorkingDirectory = Split-Path -Parent $Config.scriptPath
+    $info.FileName = $launch.FileName
+    $info.Arguments = $launch.Arguments
+    # コマンドは、ターミナルを開いた直後と同じくユーザーフォルダーで動かす
+    if ([string]::IsNullOrWhiteSpace($Config.command)) { $info.WorkingDirectory = Split-Path -Parent $target }
+    else { $info.WorkingDirectory = $env:USERPROFILE }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true

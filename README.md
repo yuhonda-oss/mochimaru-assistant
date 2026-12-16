@@ -1,6 +1,6 @@
 # もちまるアシスタント
 
-デスクトップに常駐するゆるキャラ「もちまる」に番号を伝えると、決められた PowerShell スクリプトへ渡して実行します。
+デスクトップに常駐するゆるキャラ「もちまる」に番号を伝えると、決められた PowerShell スクリプトやコマンドへ渡して実行します。
 Windows 標準の機能（Windows PowerShell 5.1 + WPF）だけで動くので、インストールは不要です。
 
 ## 使い方
@@ -50,14 +50,32 @@ GitHub から ZIP でダウンロードした場合は、展開する前に ZIP 
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Tools\Get-Inquiry.ps1 -CaseNumber 11111111111111
 ```
 
+### PATH に登録したコマンドにつなぐ
+
+ターミナルで `sample -CaseNumber 11111` のように実行できるコマンドなら、`command` に名前を書きます。
+
+```json
+"command": "sample",
+"parameterName": "CaseNumber",
+```
+
+- `command` を書くと `scriptPath` は使いません。スクリプトを直接指定するときは `""` に戻してください。
+- PATH にある `.ps1`・`.cmd`・`.bat`・`.exe` に対応します。PowerShell のプロファイルで作ったエイリアスや関数は使えません。
+- PATH を変えたときは、アシスタントを「おわる」で閉じて起動し直してください。
+- コマンドはユーザーフォルダー（`%USERPROFILE%`）で実行します。
+- `.cmd`・`.bat` には `& | < > ^ % ! "` を含む値を渡せません（別の命令として動くのを防ぐため）。
+
+### 設定の一覧
+
 | 項目 | 説明 |
 | --- | --- |
+| `command` | 実行するコマンドの名前。空なら `scriptPath` を使う |
 | `scriptPath` | 実行するスクリプト。`\` は `\\` と書く。相対パスはこのフォルダーが基準 |
 | `parameterName` | 番号を渡すパラメーター名。空にすると 1 番目の引数として渡す |
 | `extraArguments` | 番号の後ろに付ける固定の引数。例: `["-Mode", "Detail"]` |
 | `inputPattern` | 受け付ける番号の形（正規表現）。例: 数字 8 桁なら `"^[0-9]{8}$"` |
 | `inputHint` | 入力欄に薄く出る例 |
-| `powershellPath` | スクリプトを動かす PowerShell。7 で動かすなら `"pwsh.exe"` |
+| `powershellPath` | `.ps1` を動かす PowerShell。7 で動かすなら `"pwsh.exe"` |
 | `executionPolicy` | スクリプト実行時の実行ポリシー |
 | `timeoutSeconds` | この秒数で打ち切る。`0` で無制限 |
 | `outputEncoding` | 結果が文字化けするときに指定。例: `"utf-8"` |
