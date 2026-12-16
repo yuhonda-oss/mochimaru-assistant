@@ -50,7 +50,7 @@ GitHub から ZIP でダウンロードした場合は、展開する前に ZIP 
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Tools\Get-Inquiry.ps1 -CaseNumber 11111111111111
 ```
 
-### PATH に登録したコマンドにつなぐ
+### コマンドにつなぐ（PATH・プロファイルの関数）
 
 ターミナルで `sample -CaseNumber 11111` のように実行できるコマンドなら、`command` に名前を書きます。
 
@@ -60,7 +60,9 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:
 ```
 
 - `command` を書くと `scriptPath` は使いません。スクリプトを直接指定するときは `""` に戻してください。
-- PATH にある `.ps1`・`.cmd`・`.bat`・`.exe` に対応します。PowerShell のプロファイルで作ったエイリアスや関数は使えません。
+- PATH にある `.ps1`・`.cmd`・`.bat`・`.exe` と、PowerShell のプロファイル（`profile.ps1` など）に登録した関数・エイリアスに対応します。同じ名前があれば PATH を優先します。
+- プロファイルは PowerShell 5.1 と 7 で別のファイルです。7 のプロファイルに登録したなら、`powershellPath` を `"pwsh.exe"` にしてください。
+- 関数は、プロファイルを読み込んでから実行します。読み込み中の表示は結果に出しません。
 - PATH を変えたときは、アシスタントを「おわる」で閉じて起動し直してください。
 - コマンドはユーザーフォルダー（`%USERPROFILE%`）で実行します。
 - `.cmd`・`.bat` には `& | < > ^ % ! "` を含む値を渡せません（別の命令として動くのを防ぐため）。
@@ -75,7 +77,7 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:
 | `extraArguments` | 番号の後ろに付ける固定の引数。例: `["-Mode", "Detail"]` |
 | `inputPattern` | 受け付ける番号の形（正規表現）。例: 数字 8 桁なら `"^[0-9]{8}$"` |
 | `inputHint` | 入力欄に薄く出る例 |
-| `powershellPath` | `.ps1` を動かす PowerShell。7 で動かすなら `"pwsh.exe"` |
+| `powershellPath` | `.ps1` やプロファイルの関数を動かす PowerShell。7 で動かすなら `"pwsh.exe"` |
 | `executionPolicy` | スクリプト実行時の実行ポリシー |
 | `timeoutSeconds` | この秒数で打ち切る。`0` で無制限 |
 | `outputEncoding` | 結果が文字化けするときに指定。例: `"utf-8"` |
