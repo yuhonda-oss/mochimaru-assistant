@@ -3,11 +3,16 @@
 # param を書くと引数の名前がここで解釈されてしまうので、$args のまま受け取って渡す。
 
 $mochimaruCall = $args
+$mochimaruEncoding = New-Object Text.UTF8Encoding $false
+[Console]::OutputEncoding = $mochimaruEncoding
 
 # プロファイルのあいさつ文やエラーが結果に混ざらないよう、出力を捨てて読み込む
 foreach ($mochimaruProfile in $PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurrentHost, $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) {
     if (Test-Path -LiteralPath $mochimaruProfile) { . $mochimaruProfile *> $null }
 }
+
+# Copilot CLI など UTF-8 で出力するコマンドが文字化けしないよう、プロファイルが変えていても UTF-8 に戻す
+[Console]::OutputEncoding = $mochimaruEncoding
 
 $mochimaruName, $mochimaruArguments = $mochimaruCall
 if (-not (Get-Command -Name $mochimaruName -ErrorAction SilentlyContinue)) {

@@ -62,13 +62,15 @@
     <sys:String x:Key="Say.Done">番号 {0}、任務完了！ほめてほめて！</sys:String>
     <sys:String x:Key="Say.Empty">番号が未入力だよ！ここに入れて入れて！</sys:String>
     <sys:String x:Key="Say.Invalid">むむっ、番号の形式が合わないよ？もう一回！</sys:String>
-    <sys:String x:Key="Say.Failed">異常発生！終了コード {0} だって…</sys:String>
-    <sys:String x:Key="Say.Cancelled">緊急停止！作業を中止したよ。</sys:String>
-    <sys:String x:Key="Say.TimedOut">{0}秒たっても終わらない…安全のため停止したよ。</sys:String>
+    <sys:String x:Key="Say.Failed">番号 {1}、異常発生！終了コード {0} だって…</sys:String>
+    <sys:String x:Key="Say.Queued">番号 {0}、待機列に追加！順番が来たら出動するよ！</sys:String>
+    <sys:String x:Key="Say.Busy">番号 {0} は、ただいま解析中だよ！</sys:String>
+    <sys:String x:Key="Say.Cancelled">緊急停止！番号 {1} の作業を中止したよ。</sys:String>
+    <sys:String x:Key="Say.TimedOut">番号 {1}、{0}秒たっても終わらない…安全のため停止したよ。</sys:String>
     <sys:String x:Key="Say.CannotRun">起動できないよ〜。設定を点検してほしいな。</sys:String>
 
     <!-- 処理中だけ動くギミック -->
-    <Storyboard x:Key="WorkMotion" Timeline.DesiredFrameRate="20">
+    <Storyboard x:Key="WorkMotion" Timeline.DesiredFrameRate="10">
       <DoubleAnimation Storyboard.TargetName="GearTurn" Storyboard.TargetProperty="Angle"
                        From="0" To="360" Duration="0:0:4" RepeatBehavior="Forever"/>
       <DoubleAnimation Storyboard.TargetName="SpringTurn" Storyboard.TargetProperty="Angle"

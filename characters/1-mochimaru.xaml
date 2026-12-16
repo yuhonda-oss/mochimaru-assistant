@@ -51,7 +51,7 @@
     </ResourceDictionary>
 
     <!-- 処理中だけ動く: もちもち伸び縮み、葉っぱ、マイクのランプ -->
-    <Storyboard x:Key="WorkMotion" Timeline.DesiredFrameRate="20">
+    <Storyboard x:Key="WorkMotion" Timeline.DesiredFrameRate="10">
       <DoubleAnimation Storyboard.TargetName="Squish" Storyboard.TargetProperty="ScaleX"
                        From="0.95" To="1.07" Duration="0:0:0.35" AutoReverse="True" RepeatBehavior="Forever">
         <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>

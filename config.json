@@ -7,6 +7,7 @@
   "inputHint": "例: 11111111111111",
   "powershellPath": "powershell.exe",
   "executionPolicy": "RemoteSigned",
-  "timeoutSeconds": 120,
+  "timeoutSeconds": 3600,
+  "maxParallel": 5,
   "outputEncoding": ""
 }
