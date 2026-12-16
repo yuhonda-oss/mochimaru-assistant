@@ -5,9 +5,12 @@
   "extraArguments": [],
   "inputPattern": "^[0-9A-Za-z][0-9A-Za-z-]{0,31}$",
   "inputHint": "例: 11111111111111",
-  "powershellPath": "powershell.exe",
+  "powershellPath": "pwsh.exe",
   "executionPolicy": "RemoteSigned",
   "timeoutSeconds": 3600,
   "maxParallel": 5,
-  "outputEncoding": ""
+  "outputEncoding": "",
+  "followUpCommand": "",
+  "followUpArguments": ["--resume={session}", "--prompt={prompt}"],
+  "terminalArguments": ["--resume={session}"]
 }

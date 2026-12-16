@@ -42,13 +42,14 @@
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
     <TextBlock x:Name="Summary" FontSize="12" Margin="4,0,0,10" VerticalAlignment="Center"/>
-    <ListBox x:Name="List" Grid.Row="1" BorderThickness="0" Background="Transparent" Padding="0"
+    <ListBox x:Name="List" Grid.Row="1" Grid.RowSpan="2" BorderThickness="0" Background="Transparent" Padding="0"
              HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              AutomationProperties.Name="処理の一覧"/>
-    <Button x:Name="ClearButton" Grid.Row="2" Style="{DynamicResource PillButton}" Background="#F3E5D8"
+    <Button x:Name="ClearButton" Grid.Row="3" Style="{DynamicResource PillButton}" Background="#F3E5D8"
             Padding="10,6" FontSize="12" Margin="0,10,0,0" Content="終わったものを片づける"/>
 
     <TextBlock x:Name="Title" Grid.Column="2" FontWeight="Bold" Margin="2,0,0,10"
@@ -58,12 +59,28 @@
                TextWrapping="Wrap" FontSize="13" FontFamily="Yu Gothic UI, Meiryo"
                VerticalScrollBarVisibility="Auto" AutomationProperties.Name="出力"/>
     </Border>
-    <StackPanel Grid.Column="2" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+    <DockPanel x:Name="FollowPanel" Grid.Column="2" Grid.Row="2" Margin="0,10,0,0" Visibility="Collapsed">
+      <Button x:Name="SendButton" DockPanel.Dock="Right" Style="{DynamicResource PillButton}" Margin="8,0,0,0"
+              VerticalAlignment="Bottom" Content="送る"/>
+      <Border Background="White" BorderBrush="#D9C3B5" BorderThickness="2" CornerRadius="11" Padding="8,6">
+        <Grid>
+          <TextBlock x:Name="FollowHint" Foreground="#8A7568" Margin="3,0" VerticalAlignment="Center"
+                     IsHitTestVisible="False" TextTrimming="CharacterEllipsis"
+                     Text="追加のプロンプト（Enter で送る / Shift+Enter で改行）"/>
+          <TextBox x:Name="FollowInput" BorderThickness="0" Background="Transparent" Foreground="#5B4336"
+                   CaretBrush="#5B4336" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="90" MaxLength="8000"
+                   VerticalScrollBarVisibility="Auto" AutomationProperties.Name="追加のプロンプト"/>
+        </Grid>
+      </Border>
+    </DockPanel>
+    <StackPanel Grid.Column="2" Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
       <Button x:Name="StopButton" Style="{DynamicResource PillButton}" Padding="14,6" FontSize="12" Content="中止"/>
       <Button x:Name="RetryButton" Style="{DynamicResource PillButton}" Background="#F3E5D8" Padding="14,6"
               FontSize="12" Margin="8,0,0,0" Content="もう一度"/>
       <Button x:Name="CopyButton" Style="{DynamicResource PillButton}" Background="#F3E5D8" Padding="14,6"
               FontSize="12" Margin="8,0,0,0" Content="結果をコピー"/>
+      <Button x:Name="TerminalButton" Style="{DynamicResource PillButton}" Background="#F3E5D8" Padding="14,6"
+              FontSize="12" Margin="8,0,0,0" Visibility="Collapsed" Content="ターミナルでひらく"/>
     </StackPanel>
   </Grid>
 </Window>

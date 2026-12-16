@@ -15,17 +15,48 @@ foreach ($mochimaruProfile in $PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurren
 [Console]::OutputEncoding = $mochimaruEncoding
 
 $mochimaruName, $mochimaruArguments = $mochimaruCall
-if (-not (Get-Command -Name $mochimaruName -ErrorAction SilentlyContinue)) {
+$mochimaruCommand = Get-Command -Name $mochimaruName -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $mochimaruCommand) {
     "コマンド「$mochimaruName」が、PATH にもプロファイルにも見つからないよ。"
     "PowerShell $($PSVersionTable.PSVersion.Major) の次のプロファイルを探したよ。"
     foreach ($mochimaruProfile in $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) {
         if (Test-Path -LiteralPath $mochimaruProfile) { "  あり: $mochimaruProfile" } else { "  なし: $mochimaruProfile" }
     }
-    'PowerShell 7 のプロファイルに登録したなら、config.json の powershellPath を "pwsh.exe" にしてね。'
+    if ($PSVersionTable.PSVersion.Major -ge 6) { 'Windows PowerShell 5.1 のプロファイルに登録したなら、config.json の powershellPath を "powershell.exe" にしてね。' }
+    else { 'PowerShell 7 のプロファイルに登録したなら、config.json の powershellPath を "pwsh.exe" にしてね。' }
     'PATH に登録したばかりなら、アシスタントを起動し直してみてね。'
     exit 1
 }
 
+# 追加のプロンプト。引数の {prompt} を、環境変数で受け取った文章に置き換える
+$mochimaruPrompt = $env:MOCHIMARU_PROMPT
+if ($mochimaruPrompt) {
+    if ([IO.Path]::GetExtension($mochimaruCommand.Source) -in '.cmd', '.bat' -and $mochimaruPrompt -match '[&|<>^%!"\r\n]') {
+        '.cmd / .bat のコマンドには、改行と & | < > ^ % ! " を含むプロンプトを渡せないよ。'
+        exit 1
+    }
+    # 7.3 より前の PowerShell は、外部コマンドへ渡す " をそのままでは壊してしまう
+    if ($PSVersionTable.PSVersion -lt [version]'7.3') { $mochimaruPrompt = [regex]::Replace($mochimaruPrompt, '(\\*)"', '$1$1\"') }
+    $mochimaruArguments = @($mochimaruArguments | ForEach-Object { if ("$_".Contains('{prompt}')) { "$_".Replace('{prompt}', $mochimaruPrompt) } else { $_ } })
+}
+
+# 会話の続きを同じ場所で動かせるよう、copilot（MOCHIMARU_WATCH の名前）が呼ばれたときのフォルダーを書き残す。
+# 途中で中止されたり、スクリプトが元のフォルダーへ戻ったりしても正しい場所が残るよう、呼ばれた瞬間に書く
+if ($env:MOCHIMARU_WATCH -and $env:MOCHIMARU_FOLDER_FILE) {
+    $ExecutionContext.InvokeCommand.PostCommandLookupAction = {
+        param($mochimaruCalled)
+        if ([IO.Path]::GetFileNameWithoutExtension($mochimaruCalled) -eq $env:MOCHIMARU_WATCH) {
+            [IO.File]::WriteAllText($env:MOCHIMARU_FOLDER_FILE, $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath)
+        }
+    }
+}
+
 $global:LASTEXITCODE = 0
-& $mochimaruName @mochimaruArguments
+try { & $mochimaruName @mochimaruArguments }
+finally {
+    # 別の名前で呼ばれていて気づけなかったときは、最後にいたフォルダーを使う
+    if ($env:MOCHIMARU_WATCH -and $env:MOCHIMARU_FOLDER_FILE -and -not [IO.File]::Exists($env:MOCHIMARU_FOLDER_FILE)) {
+        [IO.File]::WriteAllText($env:MOCHIMARU_FOLDER_FILE, $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath)
+    }
+}
 exit $global:LASTEXITCODE

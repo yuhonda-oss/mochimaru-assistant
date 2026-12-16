@@ -2,7 +2,7 @@
 
 デスクトップに常駐するゆるキャラ「もちまる」に番号を伝えると、決められた PowerShell スクリプトやコマンドへ渡して実行します。
 番号は続けて渡せます。それぞれ並列で動き、進捗は別ウィンドウでまとめて見られるので、Copilot CLI のような時間のかかる処理のランチャーとして使えます。
-Windows 標準の機能（Windows PowerShell 5.1 + WPF）だけで動くので、インストールは不要です。
+アシスタント本体は Windows 標準の機能（Windows PowerShell 5.1 + WPF）だけで動きます。スクリプトやコマンドは、初期設定では [PowerShell 7](https://learn.microsoft.com/ja-jp/powershell/scripting/install/installing-powershell-on-windows) で実行します。入れていない場合は、`config.json` の `powershellPath` を `"powershell.exe"` にしてください。
 
 ## 使い方
 
@@ -25,7 +25,7 @@ GitHub から ZIP でダウンロードした場合は、展開する前に ZIP 
 
 - 左の一覧で番号を選ぶと、右に出力が出ます。実行中でも、届いた分から順に表示します。
 - 「中止」「もう一度」「結果をコピー」は、選んでいる番号が対象です。
-- 同時に動かすのは `maxParallel` 件までで、超えた分は順番待ちになります。処理中の番号は、二重には受け付けません。
+- 同時に動かすのは `maxParallel` 件までで、超えた分は順番待ちになります。同じ番号を続けて渡した場合は、作業フォルダーが重ならないよう、前の分が終わってから動きます。一覧には「（2 回目）」のように出ます。
 - 結果はファイルに保存しません。「終わったものを片づける」か「おわる」で消えるので、必要なものはコピーしてください。
 
 ## キャラクター
@@ -57,7 +57,7 @@ GitHub から ZIP でダウンロードした場合は、展開する前に ZIP 
 この例では、次のように実行されます。
 
 ```
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Tools\Get-Inquiry.ps1 -CaseNumber 11111111111111
+pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Tools\Get-Inquiry.ps1 -CaseNumber 11111111111111
 ```
 
 ### コマンドにつなぐ（PATH・プロファイルの関数）
@@ -71,11 +71,37 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:
 
 - `command` を書くと `scriptPath` は使いません。スクリプトを直接指定するときは `""` に戻してください。
 - PATH にある `.ps1`・`.cmd`・`.bat`・`.exe` と、PowerShell のプロファイル（`profile.ps1` など）に登録した関数・エイリアスに対応します。同じ名前があれば PATH を優先します。
-- プロファイルは PowerShell 5.1 と 7 で別のファイルです。7 のプロファイルに登録したなら、`powershellPath` を `"pwsh.exe"` にしてください。
+- プロファイルは PowerShell 5.1 と 7 で別のファイルです。初期設定では 7 のプロファイルを読みます。5.1 のプロファイルに登録したなら、`powershellPath` を `"powershell.exe"` にしてください。
 - 関数は、プロファイルを読み込んでから実行します。読み込み中の表示は結果に出しません。
 - PATH を変えたときは、アシスタントを「おわる」で閉じて起動し直してください。
 - コマンドはユーザーフォルダー（`%USERPROFILE%`）で実行します。
 - `.cmd`・`.bat` には `& | < > ^ % ! "` を含む値を渡せません（別の命令として動くのを防ぐため）。
+
+### Copilot CLI との会話を続ける
+
+終わった番号に追加のプロンプトを送ったり、ターミナルで会話を引き継いだりできます。
+
+1. `config.json` に `followUpCommand` を書きます。`followUpArguments` には、いつも `copilot` に渡しているオプションも足してください。
+
+   ```json
+   "followUpCommand": "copilot",
+   "followUpArguments": ["--resume={session}", "--prompt={prompt}", "--mode", "autopilot"],
+   "terminalArguments": ["--resume={session}"],
+   ```
+
+2. 自分のスクリプトでは、`copilot` に渡すオプションに会話の ID を足します。ID は番号ごとに違い、環境変数 `MOCHIMARU_SESSION_ID` で届きます。
+
+   ```powershell
+   $extraArgs = @('--mode', 'autopilot')
+   if ($env:MOCHIMARU_SESSION_ID) { $extraArgs += "--session-id=$env:MOCHIMARU_SESSION_ID" }
+   copilot -p $prompt @extraArgs
+   ```
+
+設定すると、進捗ウィンドウに追加プロンプトの欄と「ターミナルでひらく」が出ます。どちらも、その番号の処理が終わってから使えます。
+
+- 追加のプロンプトは、`command` のスクリプトを通さず `followUpCommand` を直接呼びます。`{session}` は会話の ID、`{prompt}` は入力した文章に置き換わります。
+- 実行する場所は、最初に `copilot` を呼んだときのフォルダーです。スクリプトの中で `cd` していても、番号ごとに覚えて同じ場所で続けます。覚えられるのは、`command` でプロファイルの関数を呼ぶ場合だけです。それ以外や、スクリプトが別の PowerShell を起動してから `cd` する場合は、ユーザーフォルダーなど別の場所になることがあります。
+- ターミナルで開いている間は、同じ番号に追加のプロンプトを送らないでください。会話が混ざるおそれがあります。
 
 ### 設定の一覧
 
@@ -87,17 +113,20 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:
 | `extraArguments` | 番号の後ろに付ける固定の引数。例: `["-Mode", "Detail"]` |
 | `inputPattern` | 受け付ける番号の形（正規表現）。例: 数字 8 桁なら `"^[0-9]{8}$"` |
 | `inputHint` | 入力欄に薄く出る例 |
-| `powershellPath` | `.ps1` やプロファイルの関数を動かす PowerShell。7 で動かすなら `"pwsh.exe"` |
+| `powershellPath` | `.ps1` やプロファイルの関数を動かす PowerShell。初期値は `"pwsh.exe"`（7）。5.1 で動かすなら `"powershell.exe"` |
 | `executionPolicy` | スクリプト実行時の実行ポリシー |
 | `timeoutSeconds` | 1 件ごとに、この秒数で打ち切る。`0` で無制限 |
 | `maxParallel` | 同時に動かす数。`0` で無制限 |
 | `outputEncoding` | 結果が文字化けするときに指定。例: `"utf-8"`。プロファイルの関数は自動で UTF-8 にそろえるので不要 |
+| `followUpCommand` | 会話を続けるコマンド。例: `"copilot"`。空なら、この機能を使わない |
+| `followUpArguments` | 追加のプロンプトを送るときの引数 |
+| `terminalArguments` | ターミナルで開くときの引数 |
 
 ## スクリプト側の注意
 
 - 成功か失敗かは終了コードで判断します。`throw` か `exit 1` で「うまくいかなかった」になります。`Write-Error` だけでは成功扱いです。
 - 画面を出さずに実行するので、`Read-Host` などの入力待ちは使えません。Copilot CLI は、質問せずに終わる形（`copilot -p "…"` と、必要なツールの許可）で呼び出してください。
-- 並列で動くので、同じファイルに書き込む処理は、番号ごとにファイルやフォルダーを分けてください。
+- 番号が違えば並列で動くので、ファイルに書き込む処理は、番号ごとにファイルやフォルダーを分けてください。
 - 日本語を含む `.ps1` は「UTF-8 (BOM 付き)」で保存してください。`Mochimaru.ps1` を編集するときも同じです。
 - フォルダーを移動したら、メニューの「Windows と一緒に起動する」を入れ直してください。
 

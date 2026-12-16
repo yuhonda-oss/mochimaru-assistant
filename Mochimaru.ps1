@@ -23,7 +23,6 @@ $DefaultPhrases = @{
     Empty     = '番号が空っぽだよ。入力してね。'
     Invalid   = '番号の形がちがうみたい。もういちど見てみてね。'
     Queued    = '{0} は順番待ちだよ。空いたら始めるね。'
-    Busy      = '{0} は、もう処理しているよ。'
     Failed    = '{1} は、うまくいかなかったみたい…（終了コード {0}）'
     Cancelled = '{1} の処理を中止したよ。'
     TimedOut  = '{1} は{0}秒たっても終わらないから、中止したよ。'
@@ -35,6 +34,7 @@ $CharacterParts = 'EyesNormal', 'EyesHappy', 'EyesSad', 'MouthNormal', 'MouthHap
 
 $script:jobs = New-Object Collections.Generic.List[hashtable]      # 受け付けた順
 $script:maxParallel = 0
+$script:calls = @{}       # 番号ごとの、受け付けた回数
 $script:working = $false
 $script:jobsOpened = $false
 $script:character = $null
@@ -51,10 +51,13 @@ function Get-AppConfig {
         extraArguments  = @()
         inputPattern    = '^[0-9A-Za-z][0-9A-Za-z-]{0,31}$'
         inputHint       = '例: 12345678'
-        powershellPath  = 'powershell.exe'
+        powershellPath  = 'pwsh.exe'
         executionPolicy = 'RemoteSigned'
         timeoutSeconds  = 3600
         maxParallel     = 5
+        followUpCommand   = ''
+        followUpArguments = @('--resume={session}', '--prompt={prompt}')
+        terminalArguments = @('--resume={session}')
         outputEncoding  = ''
     }
     if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "config.json が見つからないよ。`n$ConfigPath" }
@@ -103,6 +106,14 @@ function Resolve-Target([hashtable]$Config) {
     if ($found) { $found.Path } else { $ProfileRunnerPath }
 }
 
+function Get-PowerShellPath([hashtable]$Config) {
+    $path = [Environment]::ExpandEnvironmentVariables($Config.powershellPath)
+    if (-not (Get-Command -Name $path -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw "$path が見つからないよ。`nPowerShell 7 を入れるか、config.json の powershellPath を `"powershell.exe`" にしてね。"
+    }
+    $path
+}
+
 # 起動するプログラムと引数を、ファイルの種類に合わせて組み立てる
 function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number) {
     $values = @()
@@ -128,7 +139,7 @@ function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number)
         # -File 渡しなので、番号はコードとしては評価されず、ただの文字列として届く
         $options = '-NoProfile', '-NonInteractive', '-ExecutionPolicy', $Config.executionPolicy, '-File', $Target
         return @{
-            FileName  = [Environment]::ExpandEnvironmentVariables($Config.powershellPath)
+            FileName  = Get-PowerShellPath $Config
             Arguments = (($options | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' ') + ' ' + $line
         }
     }
@@ -151,6 +162,15 @@ function New-InquiryJob([hashtable]$Config, [string]$Number) {
 
     @{
         Number   = $Number
+        Label    = $Number      # 一覧での名前。同じ番号の 2 回目からは回数を付ける
+        Session  = [guid]::NewGuid().ToString()     # Copilot CLI の会話を、あとで指定して再開するための ID
+        Prompt   = ''       # 追加のプロンプト
+        Draft    = ''       # 入力しかけの追加プロンプト
+        Home     = ''       # copilot を呼んだときのフォルダー。会話の続きもここで動かす
+        HomeFile = Join-Path ([IO.Path]::GetTempPath()) "mochimaru-$([guid]::NewGuid()).txt"     # 呼び出し役が Home を書き込む
+        Watch    = [IO.Path]::GetFileNameWithoutExtension("$($Config.followUpCommand)".Trim())
+        Started  = $false
+        Limit    = $MaxOutputLength
         State    = 'wait'
         Launch   = $launch
         Folder   = $folder
@@ -167,6 +187,40 @@ function New-InquiryJob([hashtable]$Config, [string]$Number) {
     }
 }
 
+# 会話を続けるフォルダー。わからなければユーザーフォルダー
+function Get-SessionFolder([hashtable]$Job) {
+    if (-not $Job.Home) { return $env:USERPROFILE }
+    if (-not (Test-Path -LiteralPath $Job.Home -PathType Container)) { throw "会話をしていたフォルダーが見つからないよ。`n$($Job.Home)" }
+    $Job.Home
+}
+
+# 終わった処理の会話に、追加のプロンプトを送る準備をする。始めるのは Start-WaitingJob
+function Set-FollowUp([hashtable]$Job, [hashtable]$Config, [string]$Prompt) {
+    $folder = Get-SessionFolder $Job
+    # プロンプトは記号や改行を含むので、引数ではなく環境変数で渡し、呼び出し役が {prompt} と置き換える
+    $options = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', $Config.executionPolicy, '-File', $ProfileRunnerPath, $Config.followUpCommand.Trim())
+    $options += @($Config.followUpArguments | ForEach-Object { "$_".Replace('{session}', $Job.Session) })
+    $Job.Launch = @{
+        FileName  = Get-PowerShellPath $Config
+        Arguments = ($options | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' '
+    }
+    $Job.Folder = $folder
+    $Job.Encoding = New-Object Text.UTF8Encoding $false
+    $Job.Timeout = [int]$Config.timeoutSeconds
+    $Job.Prompt = $Prompt
+    $Job.Process = $null
+    $Job.Streams = @()
+    $Job.Tail = ''
+    $Job.EndedAt = $null
+    $Job.Clock.Reset()
+    $Job.Quiet.Reset()
+    $Job.State = 'wait'
+    $text = "▶ $Prompt`r`n`r`n"
+    if ($Job.Output.Length) { $text = "`r`n`r`n" + $text }
+    Add-JobText $Job $text
+    $Job.Limit = $Job.Output.Length + $MaxOutputLength
+}
+
 function Start-InquiryJob([hashtable]$Job) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $Job.Launch.FileName
@@ -177,6 +231,10 @@ function Start-InquiryJob([hashtable]$Job) {
     $info.RedirectStandardInput = $true
     # 7 用のモジュールの場所を 5.1 に引き継ぐと標準コマンドが壊れるので、起動先に決め直させる
     if ($PSVersionTable.PSEdition -eq 'Core') { $info.EnvironmentVariables.Remove('PSModulePath') }
+    $info.EnvironmentVariables['MOCHIMARU_SESSION_ID'] = $Job.Session
+    $info.EnvironmentVariables['MOCHIMARU_PROMPT'] = $Job.Prompt
+    $info.EnvironmentVariables['MOCHIMARU_WATCH'] = $Job.Watch
+    $info.EnvironmentVariables['MOCHIMARU_FOLDER_FILE'] = $Job.HomeFile
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = $Job.Encoding
@@ -188,6 +246,7 @@ function Start-InquiryJob([hashtable]$Job) {
         $buffer = New-Object char[] 4096
         @{ Reader = $reader; Buffer = $buffer; Task = $reader.ReadAsync($buffer, 0, $buffer.Length); Closed = $false }
     })
+    $Job.Started = $true
     $Job.Clock.Start()
     $Job.State = 'run'
 }
@@ -207,13 +266,13 @@ function Read-JobOutput([hashtable]$Job) {
         }
     }
     if ($added.Length -gt 0) { $Job.Quiet.Reset() }
-    if ($added.Length -eq 0 -or $Job.Output.Length -ge $MaxOutputLength) { return }
+    if ($added.Length -eq 0 -or $Job.Output.Length -ge $Job.Limit) { return }
     $text = [regex]::Replace($Job.Tail + $added.ToString(), '\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\))', '')
     $cut = [regex]::Match($text, '\x1b[^\x1b]{0,200}$')
     $Job.Tail = $cut.Value
     if ($cut.Success) { $text = $text.Substring(0, $cut.Index) }
     if ($Job.Output.Length -eq 0) { $text = $text.TrimStart() }
-    if ($Job.Output.Length + $text.Length -ge $MaxOutputLength) { $text += "`r`n…(長いので省略したよ)" }
+    if ($Job.Output.Length + $text.Length -ge $Job.Limit) { $text += "`r`n…(長いので省略したよ)" }
     Add-JobText $Job $text
 }
 
@@ -230,11 +289,13 @@ function Stop-InquiryJob([hashtable]$Job, [string]$Reason) {
 
 function Test-ActiveJob([hashtable]$Job) { $Job.State -eq 'wait' -or $null -eq $Job.EndedAt }
 
-# 同時に動かす数の上限まで、待っている処理を順に始める
+# 同時に動かす数の上限まで、待っている処理を順に始める。
+# 同じ番号は同じフォルダーで作業するので、重ならないよう 1 件ずつ動かす
 function Start-WaitingJob {
     foreach ($job in @($script:jobs | Where-Object { $_.State -eq 'wait' })) {
-        $running = @($script:jobs | Where-Object { $_.State -ne 'wait' -and (Test-ActiveJob $_) }).Count
-        if ($script:maxParallel -gt 0 -and $running -ge $script:maxParallel) { return }
+        $running = @($script:jobs | Where-Object { $_.State -ne 'wait' -and (Test-ActiveJob $_) })
+        if ($script:maxParallel -gt 0 -and $running.Count -ge $script:maxParallel) { return }
+        if (@($running | Where-Object { $_.Number -eq $job.Number }).Count) { continue }
         try { Start-InquiryJob $job }
         catch {
             $job.State = 'fail'
@@ -248,15 +309,22 @@ function Start-WaitingJob {
 function Complete-Job([hashtable]$Job) {
     $Job.Clock.Stop()
     $Job.EndedAt = $Job.Clock.Elapsed
+    try {
+        if ([IO.File]::Exists($Job.HomeFile)) {
+            $Job.Home = [IO.File]::ReadAllText($Job.HomeFile)
+            [IO.File]::Delete($Job.HomeFile)
+        }
+    }
+    catch { }       # 読めなければ、前にわかっていた場所のまま
     $exitCode = ''
     if ($Job.Process) { $exitCode = $Job.Process.ExitCode }
     if ($Job.State -eq 'run') { if ($exitCode -eq 0) { $Job.State = 'done' } else { $Job.State = 'fail' } }
     switch ($Job.State) {
-        'done' { Show-Message (Get-Phrase 'Done' $Job.Number) 'Happy' ''; Start-Motion 'Hop' }
-        'cancel' { Show-Message (Get-Phrase 'Cancelled' '' $Job.Number) 'Normal' '' }
-        'timeout' { Show-Message (Get-Phrase 'TimedOut' $Job.Timeout $Job.Number) 'Sad' ''; Start-Motion 'Shake' }
+        'done' { Show-Message (Get-Phrase 'Done' $job.Label) 'Happy' ''; Start-Motion 'Hop' }
+        'cancel' { Show-Message (Get-Phrase 'Cancelled' '' $Job.Label) 'Normal' '' }
+        'timeout' { Show-Message (Get-Phrase 'TimedOut' $Job.Timeout $Job.Label) 'Sad' ''; Start-Motion 'Shake' }
         'fail' {
-            if ($Job.Process) { $text = Get-Phrase 'Failed' $exitCode $Job.Number } else { $text = Get-Phrase 'CannotRun' }
+            if ($Job.Process) { $text = Get-Phrase 'Failed' $exitCode $Job.Label } else { $text = Get-Phrase 'CannotRun' }
             Show-Message $text 'Sad' ''
             Start-Motion 'Shake'
         }
@@ -293,7 +361,6 @@ function Submit-Number([string]$Text) {
         $refusal = ''
         if (-not $number) { $refusal = 'Empty' }
         elseif (-not (Test-InquiryNumber $config $number)) { $refusal = 'Invalid' }
-        elseif (@($script:jobs | Where-Object { $_.Number -eq $number -and (Test-ActiveJob $_) }).Count) { $refusal = 'Busy' }
         if ($refusal) {
             Show-Message (Get-Phrase $refusal $number) 'Sad' ''
             Start-Motion 'Shake'
@@ -307,11 +374,14 @@ function Submit-Number([string]$Text) {
         Start-Motion 'Shake'
         return $false
     }
+    $script:calls[$number] = 1 + $script:calls[$number]
+    if ($script:calls[$number] -gt 1) { $job.Label = "$number（$($script:calls[$number]) 回目）" }
     $script:jobs.Add($job)
+    Update-FollowUpPanel $config
     Add-JobRow $job
-    Show-Message (Get-Phrase 'Working' $number) 'Normal' ''
+    Show-Message (Get-Phrase 'Working' $job.Label) 'Normal' ''
     Start-WaitingJob
-    if ($job.State -eq 'wait') { Show-Message (Get-Phrase 'Queued' $number) 'Normal' '' }
+    if ($job.State -eq 'wait') { Show-Message (Get-Phrase 'Queued' $job.Label) 'Normal' '' }
     Update-JobView
     $timer.Start()
     return $true
@@ -325,7 +395,61 @@ function Invoke-RunButton {
     Set-InputFocus
 }
 
+function Send-FollowUp {
+    $job = Get-SelectedJob
+    $prompt = $jobsUi.FollowInput.Text.Trim()
+    if (-not $prompt -or -not $job -or -not $job.Started -or (Test-ActiveJob $job)) { return }
+    try {
+        $config = Get-AppConfig
+        if ([string]::IsNullOrWhiteSpace($config.followUpCommand)) { throw 'config.json の followUpCommand が空っぽだよ。' }
+        $script:maxParallel = [int]$config.maxParallel
+        Set-FollowUp $job $config $prompt
+    }
+    catch { Show-JobError $_; return }
+    $jobsUi.FollowInput.Clear()
+    $jobsUi.Output.ScrollToEnd()
+    Show-Message (Get-Phrase 'Working' $job.Label) 'Normal' ''
+    Start-WaitingJob
+    if ($job.State -eq 'wait') { Show-Message (Get-Phrase 'Queued' $job.Label) 'Normal' '' }
+    Update-JobView
+    $timer.Start()
+}
+
+# 会話を新しいターミナルで引き継ぐ
+function Open-Terminal {
+    $job = Get-SelectedJob
+    if (-not $job -or -not $job.Started -or (Test-ActiveJob $job)) { return }
+    $modulePath = $env:PSModulePath
+    try {
+        $config = Get-AppConfig
+        $words = @($config.followUpCommand.Trim()) + @($config.terminalArguments | ForEach-Object { "$_".Replace('{session}', $job.Session) })
+        $command = '& ' + (($words | ForEach-Object { "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "'" }) -join ' ')
+        $arguments = '-NoExit -ExecutionPolicy {0} -Command {1}' -f $config.executionPolicy, (ConvertTo-QuotedArgument $command)
+        if ($PSVersionTable.PSEdition -eq 'Core') { $env:PSModulePath = $null }     # Start-InquiryJob と同じ理由
+        # Start-Process は [ ] を含むフォルダーを扱えないことがあるので使わない
+        $info = New-Object Diagnostics.ProcessStartInfo (Get-PowerShellPath $config), $arguments
+        $info.WorkingDirectory = Get-SessionFolder $job
+        $info.UseShellExecute = $true
+        [void][Diagnostics.Process]::Start($info)
+    }
+    catch { Show-JobError $_ }
+    finally { $env:PSModulePath = $modulePath }
+}
+
+function Show-JobError($ErrorRecord) {
+    Show-Message (Get-Phrase 'CannotRun') 'Sad' $ErrorRecord.Exception.GetBaseException().Message
+    $ui.Bubble.Visibility = 'Visible'
+    Start-Motion 'Shake'
+}
+
 # ---- 進捗ウィンドウ ----
+
+# followUpCommand が設定されているときだけ、追加プロンプトの欄を出す
+function Update-FollowUpPanel([hashtable]$Config) {
+    if ([string]::IsNullOrWhiteSpace($Config.followUpCommand)) { $visibility = 'Collapsed' } else { $visibility = 'Visible' }
+    $jobsUi.FollowPanel.Visibility = $visibility
+    $jobsUi.TerminalButton.Visibility = $visibility
+}
 
 $StateLooks = @{
     wait    = @{ Text = '順番待ち'; Color = '#C9B8AA' }
@@ -341,7 +465,7 @@ function Add-JobRow([hashtable]$Job) {
     $dot.Width = 10; $dot.Height = 10
     $dot.Margin = '2,0,10,0'
     $title = New-Object Windows.Controls.TextBlock
-    $title.Text = $Job.Number
+    $title.Text = $Job.Label
     $title.FontWeight = 'Bold'
     $title.TextTrimming = 'CharacterEllipsis'
     $state = New-Object Windows.Controls.TextBlock
@@ -356,7 +480,7 @@ function Add-JobRow([hashtable]$Job) {
     $item = New-Object Windows.Controls.ListBoxItem
     $item.Content = $panel
     $item.Tag = $Job
-    $item.ToolTip = $Job.Number
+    $item.ToolTip = "$($Job.Label)  $([datetime]::Now.ToString('HH:mm')) に受付"
     $Job.Row = @{ Item = $item; Dot = $dot; State = $state; Look = '' }
     # 見ている途中の結果から勝手に移らないよう、選ぶのは最初の 1 件だけ
     $jobsUi.List.Items.Insert(0, $item)
@@ -411,12 +535,15 @@ function Update-JobView {
     $jobsUi.ClearButton.IsEnabled = $ended -gt 0
 
     $selected = Get-SelectedJob
-    if ($selected) { $title = "$($selected.Number)  $($selected.Row.Look)" } else { $title = '番号を渡すと、ここに進捗が出るよ。' }
+    if ($selected) { $title = "$($selected.Label)  $($selected.Row.Look)" } else { $title = '番号を渡すと、ここに進捗が出るよ。' }
     if ($jobsUi.Title.Text -ne $title) { $jobsUi.Title.Text = $title }
     $active = $null -ne $selected -and (Test-ActiveJob $selected)
     $jobsUi.StopButton.IsEnabled = $active
     $jobsUi.RetryButton.IsEnabled = $null -ne $selected -and -not $active
     $jobsUi.CopyButton.IsEnabled = $null -ne $selected
+    $canFollow = $null -ne $selected -and $selected.Started -and -not $active
+    $jobsUi.SendButton.IsEnabled = $canFollow
+    $jobsUi.TerminalButton.IsEnabled = $canFollow
 
     $busy = $running -gt 0
     if ($busy -ne $script:working) {
@@ -429,6 +556,7 @@ function Update-JobView {
 function Show-SelectedJob {
     $job = Get-SelectedJob
     if ($job) { $jobsUi.Output.Text = $job.Output.ToString() } else { $jobsUi.Output.Clear() }
+    if ($job) { $jobsUi.FollowInput.Text = $job.Draft } else { $jobsUi.FollowInput.Clear() }      # 書きかけを別の番号へ送らないよう、番号ごとに持つ
     if ($job -and (Test-ActiveJob $job)) { $jobsUi.Output.ScrollToEnd() } else { $jobsUi.Output.ScrollToHome() }
     $jobsUi.CopyButton.Content = '結果をコピー'
     Update-JobView
@@ -445,6 +573,7 @@ function Clear-EndedJob {
 
 # $Activate が $false なら、入力中のフォーカスを奪わずに出す
 function Show-JobWindow([bool]$Activate) {
+    try { Update-FollowUpPanel (Get-AppConfig) } catch { }       # 設定の誤りは実行時に伝える
     if (-not $script:jobsOpened) {
         # 初回はキャラクターの左どなり。入らなければ右どなり
         $script:jobsOpened = $true
@@ -696,6 +825,7 @@ function Exit-Assistant {
         foreach ($state in 'wait', 'run') {
             foreach ($job in @($script:jobs | Where-Object { $_.State -eq $state })) { Stop-InquiryJob $job 'cancel' }
         }
+        foreach ($job in $script:jobs) { try { [IO.File]::Delete($job.HomeFile) } catch { } }
     }
     [Windows.Application]::Current.Shutdown()
 }
@@ -710,7 +840,8 @@ foreach ($name in 'Bubble', 'Character', 'ResultPanel', 'Message', 'Hint', 'Inpu
 $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'JobsWindow.xaml')))
 $jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $jobsUi = @{}
-foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton') {
+foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton',
+    'TerminalButton', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
@@ -767,6 +898,18 @@ $jobsUi.RetryButton.add_Click({
 })
 $jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Get-SelectedJob).Output.ToString().Trim() $jobsUi.CopyButton })
 $jobsUi.ClearButton.add_Click({ Clear-EndedJob })
+$jobsUi.TerminalButton.add_Click({ Open-Terminal })
+$jobsUi.SendButton.add_Click({ Send-FollowUp })
+$jobsUi.FollowInput.add_TextChanged({
+    $job = Get-SelectedJob
+    if ($job) { $job.Draft = $jobsUi.FollowInput.Text }
+    if ($jobsUi.FollowInput.Text) { $jobsUi.FollowHint.Visibility = 'Collapsed' } else { $jobsUi.FollowHint.Visibility = 'Visible' }
+})
+$jobsUi.FollowInput.add_PreviewKeyDown({
+    if ($_.Key -ne 'Return' -or [Windows.Input.Keyboard]::Modifiers -ne 'None') { return }      # Shift+Enter は改行
+    $_.Handled = $true
+    if (-not $_.IsRepeat) { Send-FollowUp }
+})
 $jobsWindow.add_Closing({ $_.Cancel = $true; $jobsWindow.Hide() })      # 閉じても処理は続く
 $ui.Input.add_TextChanged({
     if ($ui.Input.Text) { $ui.Hint.Visibility = 'Collapsed' } else { $ui.Hint.Visibility = 'Visible' }

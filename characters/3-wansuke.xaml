@@ -36,7 +36,6 @@
     <sys:String x:Key="Say.Invalid">わふ？番号の形がちがうみたいだワン。</sys:String>
     <sys:String x:Key="Say.Failed">きゅ〜ん…{1} はうまくいかなかったワン（終了コード {0}）</sys:String>
     <sys:String x:Key="Say.Queued">{0} は順番待ちだワン。おすわりして待つワン！</sys:String>
-    <sys:String x:Key="Say.Busy">{0} は、もう追いかけてるワン！</sys:String>
     <sys:String x:Key="Say.Cancelled">おすわり！{1} の処理を止めたワン。</sys:String>
     <sys:String x:Key="Say.TimedOut">{1}、{0}秒まったけど終わらないワン…いったん止めたワン。</sys:String>
     <sys:String x:Key="Say.CannotRun">くぅん…実行できないワン。設定を見てほしいワン。</sys:String>
