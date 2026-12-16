@@ -6,6 +6,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 
 $AppRoot = $PSScriptRoot
 $ConfigPath = Join-Path $AppRoot 'config.json'
+$ProfileRunnerPath = Join-Path $AppRoot 'Invoke-ProfileCommand.ps1'
 $PositionPath = Join-Path $env:LOCALAPPDATA 'MochimaruAssistant\position.txt'
 $CharacterPath = Join-Path $env:LOCALAPPDATA 'MochimaruAssistant\character.txt'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -82,7 +83,7 @@ function ConvertTo-QuotedArgument([string]$Value) {
     '"' + $escaped + '"'
 }
 
-# 実行するファイルの場所を決める。command は PowerShell で打ったときと同じ順番で PATH から探す
+# 実行するファイルの場所を決める。command は PATH から探し、無ければプロファイルの関数やエイリアスとみなす
 function Resolve-Target([hashtable]$Config) {
     if ([string]::IsNullOrWhiteSpace($Config.command)) {
         if (-not (Test-Path -LiteralPath $Config.scriptPath -PathType Leaf)) {
@@ -92,15 +93,13 @@ function Resolve-Target([hashtable]$Config) {
     }
     $name = $Config.command.Trim()
     $found = Get-Command -Name $name -CommandType ExternalScript, Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $found) {
-        throw "コマンド「$name」が PATH に見つからないよ。`nPATH に登録したばかりなら、アシスタントを起動し直してみてね。"
-    }
-    $found.Path
+    if ($found) { $found.Path } else { $ProfileRunnerPath }
 }
 
 # 起動するプログラムと引数を、ファイルの種類に合わせて組み立てる
 function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number) {
     $values = @()
+    if ($Target -eq $ProfileRunnerPath) { $values += $Config.command.Trim() }
     if (-not [string]::IsNullOrWhiteSpace($Config.parameterName)) {
         $values += '-' + $Config.parameterName.Trim().TrimStart('-')
     }
