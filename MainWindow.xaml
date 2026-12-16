@@ -32,6 +32,9 @@
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="Face" Property="BorderBrush" Value="#5B4336"/>
               </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Face" Property="Opacity" Value="0.45"/>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -53,7 +56,7 @@
       </DoubleAnimationUsingKeyFrames>
     </Storyboard>
 
-    <Storyboard x:Key="Work" Timeline.DesiredFrameRate="30">
+    <Storyboard x:Key="Work" Timeline.DesiredFrameRate="10">
       <DoubleAnimation Storyboard.TargetName="BodyTilt" Storyboard.TargetProperty="Angle"
                        From="-5" To="5" Duration="0:0:0.45" AutoReverse="True" RepeatBehavior="Forever">
         <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>
@@ -119,6 +122,9 @@
                     HorizontalAlignment="Right" Padding="10,4" FontSize="12" Margin="0,6,0,0"
                     Content="結果をコピー"/>
           </StackPanel>
+
+          <Button x:Name="JobsButton" Style="{StaticResource PillButton}" Background="#F3E5D8" Visibility="Collapsed"
+                  Padding="10,5" FontSize="12" Margin="0,10,0,0"/>
         </StackPanel>
       </Border>
       <Path HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,82,0"

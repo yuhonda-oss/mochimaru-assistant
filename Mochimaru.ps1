@@ -14,6 +14,7 @@ $RunName = 'MochimaruAssistant'
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'     # 7 から起動されても 5.1 を指す
 $AutoStartCommand = '"{0}" -NoProfile -STA -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File "{1}"' -f $PowerShellExe, (Join-Path $AppRoot 'Mochimaru.ps1')
 
+# {0} は番号。Failed は {0} が終了コード、TimedOut は {0} が秒数で、{1} が番号
 # 共通のセリフ。キャラクターの XAML に Say.名前 があれば、そちらを使う
 $DefaultPhrases = @{
     Greeting  = 'お問い合わせ番号をおしえてね！'
@@ -21,16 +22,21 @@ $DefaultPhrases = @{
     Done      = '{0} の処理、できたよ！'
     Empty     = '番号が空っぽだよ。入力してね。'
     Invalid   = '番号の形がちがうみたい。もういちど見てみてね。'
-    Failed    = 'うまくいかなかったみたい…（終了コード {0}）'
-    Cancelled = '処理を中止したよ。'
-    TimedOut  = '{0}秒たっても終わらないから、中止したよ。'
+    Queued    = '{0} は順番待ちだよ。空いたら始めるね。'
+    Busy      = '{0} は、もう処理しているよ。'
+    Failed    = '{1} は、うまくいかなかったみたい…（終了コード {0}）'
+    Cancelled = '{1} の処理を中止したよ。'
+    TimedOut  = '{1} は{0}秒たっても終わらないから、中止したよ。'
     CannotRun = '実行できなかったよ。設定をたしかめてほしいな…'
 }
-$MaxOutputLength = 50000
+$MaxOutputLength = 300000      # 1 件あたりの文字数
 
 $CharacterParts = 'EyesNormal', 'EyesHappy', 'EyesSad', 'MouthNormal', 'MouthHappy', 'MouthSad', 'EyeScale'
 
-$script:job = $null      # 実行中だけ値が入る
+$script:jobs = New-Object Collections.Generic.List[hashtable]      # 受け付けた順
+$script:maxParallel = 0
+$script:working = $false
+$script:jobsOpened = $false
 $script:character = $null
 $script:tray = $null
 
@@ -47,7 +53,8 @@ function Get-AppConfig {
         inputHint       = '例: 12345678'
         powershellPath  = 'powershell.exe'
         executionPolicy = 'RemoteSigned'
-        timeoutSeconds  = 120
+        timeoutSeconds  = 3600
+        maxParallel     = 5
         outputEncoding  = ''
     }
     if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "config.json が見つからないよ。`n$ConfigPath" }
@@ -128,22 +135,43 @@ function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number)
     throw "この種類のファイルは実行できないよ（.ps1 / .cmd / .bat / .exe だけ）。`n$Target"
 }
 
-function Start-InquiryScript([hashtable]$Config, [string]$Number) {
+# 1 件分の処理。State は wait → run → done / fail / cancel / timeout と進む
+function New-InquiryJob([hashtable]$Config, [string]$Number) {
     $target = Resolve-Target $Config
     $launch = Get-LaunchCommand $Config $target $Number
+    # コマンドは、ターミナルを開いた直後と同じくユーザーフォルダーで動かす
+    if ([string]::IsNullOrWhiteSpace($Config.command)) { $folder = Split-Path -Parent $target } else { $folder = $env:USERPROFILE }
 
-    if ([string]::IsNullOrWhiteSpace($Config.outputEncoding)) {
+    if ($target -eq $ProfileRunnerPath) { $encoding = New-Object Text.UTF8Encoding $false }      # 呼び出し役が UTF-8 にそろえる
+    elseif ([string]::IsNullOrWhiteSpace($Config.outputEncoding)) {
         $codePage = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP
         $encoding = [Text.Encoding]::GetEncoding([int]$codePage)
     }
     else { $encoding = [Text.Encoding]::GetEncoding($Config.outputEncoding) }
 
+    @{
+        Number   = $Number
+        State    = 'wait'
+        Launch   = $launch
+        Folder   = $folder
+        Encoding = $encoding
+        Timeout  = [int]$Config.timeoutSeconds
+        Process  = $null
+        Streams  = @()
+        Output   = New-Object Text.StringBuilder
+        Tail     = ''       # 途中で切れた色指定（次の出力とつなげる）
+        Clock    = New-Object Diagnostics.Stopwatch
+        Quiet    = New-Object Diagnostics.Stopwatch     # 終了してから出力が途絶えている時間
+        EndedAt  = $null
+        Row      = $null    # 進捗ウィンドウの 1 行
+    }
+}
+
+function Start-InquiryJob([hashtable]$Job) {
     $info = New-Object Diagnostics.ProcessStartInfo
-    $info.FileName = $launch.FileName
-    $info.Arguments = $launch.Arguments
-    # コマンドは、ターミナルを開いた直後と同じくユーザーフォルダーで動かす
-    if ([string]::IsNullOrWhiteSpace($Config.command)) { $info.WorkingDirectory = Split-Path -Parent $target }
-    else { $info.WorkingDirectory = $env:USERPROFILE }
+    $info.FileName = $Job.Launch.FileName
+    $info.Arguments = $Job.Launch.Arguments
+    $info.WorkingDirectory = $Job.Folder
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true
@@ -151,117 +179,294 @@ function Start-InquiryScript([hashtable]$Config, [string]$Number) {
     if ($PSVersionTable.PSEdition -eq 'Core') { $info.EnvironmentVariables.Remove('PSModulePath') }
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
-    $info.StandardOutputEncoding = $encoding
-    $info.StandardErrorEncoding = $encoding
+    $info.StandardOutputEncoding = $Job.Encoding
+    $info.StandardErrorEncoding = $Job.Encoding
 
-    $process = [Diagnostics.Process]::Start($info)
-    $process.StandardInput.Close()      # 入力待ちで止まらないようにする
-    $streams = foreach ($reader in $process.StandardOutput, $process.StandardError) {
+    $Job.Process = [Diagnostics.Process]::Start($info)
+    $Job.Process.StandardInput.Close()      # 入力待ちで止まらないようにする
+    $Job.Streams = @(foreach ($reader in $Job.Process.StandardOutput, $Job.Process.StandardError) {
         $buffer = New-Object char[] 4096
         @{ Reader = $reader; Buffer = $buffer; Task = $reader.ReadAsync($buffer, 0, $buffer.Length); Closed = $false }
-    }
-    @{
-        Process = $process
-        Streams = $streams
-        Output  = New-Object Text.StringBuilder
-        Number  = $Number
-        Timeout = [int]$Config.timeoutSeconds
-        Clock   = [Diagnostics.Stopwatch]::StartNew()
-        EndedAt = $null
-        Reason  = ''
-    }
+    })
+    $Job.Clock.Start()
+    $Job.State = 'run'
 }
 
+# 届いた出力を取り込む。画面に出すとじゃまになる色指定（ANSI エスケープ）は取り除く
 function Read-JobOutput([hashtable]$Job) {
+    $added = New-Object Text.StringBuilder
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     foreach ($stream in $Job.Streams) {
-        while (-not $stream.Closed -and $stream.Task.IsCompleted) {
+        $wait = 0
+        while (-not $stream.Closed -and [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($stream.Task), $wait) -eq 0) {
             if ($stream.Task.IsFaulted -or $stream.Task.Result -eq 0) { $stream.Closed = $true; break }
-            if ($Job.Output.Length -lt $MaxOutputLength) {
-                [void]$Job.Output.Append($stream.Buffer, 0, $stream.Task.Result)
-                if ($Job.Output.Length -ge $MaxOutputLength) { [void]$Job.Output.Append("`r`n…(長いので省略したよ)") }
-            }
+            [void]$added.Append($stream.Buffer, 0, $stream.Task.Result)
             $stream.Task = $stream.Reader.ReadAsync($stream.Buffer, 0, $stream.Buffer.Length)
+            if ($clock.ElapsedMilliseconds -ge 30) { break }     # 大量に届いても画面を固めない。残りは次の回に読む
+            $wait = 3       # 続きがすぐ届くなら、まとめて読む
         }
     }
+    if ($added.Length -gt 0) { $Job.Quiet.Reset() }
+    if ($added.Length -eq 0 -or $Job.Output.Length -ge $MaxOutputLength) { return }
+    $text = [regex]::Replace($Job.Tail + $added.ToString(), '\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\))', '')
+    $cut = [regex]::Match($text, '\x1b[^\x1b]{0,200}$')
+    $Job.Tail = $cut.Value
+    if ($cut.Success) { $text = $text.Substring(0, $cut.Index) }
+    if ($Job.Output.Length -eq 0) { $text = $text.TrimStart() }
+    if ($Job.Output.Length + $text.Length -ge $MaxOutputLength) { $text += "`r`n…(長いので省略したよ)" }
+    Add-JobText $Job $text
 }
 
-function Stop-InquiryScript([hashtable]$Job, [string]$Reason) {
-    if ($Job.Reason -or $Job.Process.HasExited) { return }
-    $Job.Reason = $Reason
+# 子プロセスごと止める。あと片づけは Update-Job が行う
+function Stop-InquiryJob([hashtable]$Job, [string]$Reason) {
+    if ($Job.State -eq 'wait') { $Job.State = $Reason; Complete-Job $Job; return }
+    if ($Job.State -ne 'run' -or $Job.Process.HasExited) { return }
+    $Job.State = $Reason
     $killer = New-Object Diagnostics.ProcessStartInfo 'taskkill.exe', "/T /F /PID $($Job.Process.Id)"
     $killer.UseShellExecute = $false
     $killer.CreateNoWindow = $true
     [void][Diagnostics.Process]::Start($killer).WaitForExit(5000)
 }
 
-# タイマーから 0.1 秒ごとに呼ばれる
-function Update-Job {
-    $job = $script:job
-    if ($null -eq $job) { $timer.Stop(); return }
-    Read-JobOutput $job
-    if (-not $job.Process.HasExited) {
-        if ($job.Timeout -gt 0 -and $job.Clock.Elapsed.TotalSeconds -ge $job.Timeout) { Stop-InquiryScript $job 'timeout' }
-        return
-    }
-    if ($null -eq $job.EndedAt) { $job.EndedAt = $job.Clock.Elapsed.TotalSeconds }
-    # スクリプトが起動した別アプリが出力を握ったままでも、2 秒以上は待たない
-    $open = @($job.Streams | Where-Object { -not $_.Closed }).Count
-    if ($open -gt 0 -and $job.Clock.Elapsed.TotalSeconds - $job.EndedAt -lt 2) { return }
+function Test-ActiveJob([hashtable]$Job) { $Job.State -eq 'wait' -or $null -eq $Job.EndedAt }
 
-    $timer.Stop()
-    $script:job = $null
-    $window.Resources['Work'].Remove($window)
-    Switch-WorkMotion $false
-    $ui.Input.IsReadOnly = $false
-    $ui.RunButton.Content = 'おねがい'
-    $output = $job.Output.ToString().Trim()
-    $exitCode = $job.Process.ExitCode
-
-    if ($job.Reason -eq 'cancel') { Show-Message (Get-Phrase 'Cancelled') 'Normal' $output }
-    elseif ($job.Reason -eq 'timeout') {
-        Show-Message (Get-Phrase 'TimedOut' $job.Timeout) 'Sad' $output
-        Start-Motion 'Shake'
+# 同時に動かす数の上限まで、待っている処理を順に始める
+function Start-WaitingJob {
+    foreach ($job in @($script:jobs | Where-Object { $_.State -eq 'wait' })) {
+        $running = @($script:jobs | Where-Object { $_.State -ne 'wait' -and (Test-ActiveJob $_) }).Count
+        if ($script:maxParallel -gt 0 -and $running -ge $script:maxParallel) { return }
+        try { Start-InquiryJob $job }
+        catch {
+            $job.State = 'fail'
+            Add-JobText $job $_.Exception.GetBaseException().Message
+            Complete-Job $job
+        }
     }
-    elseif ($exitCode -eq 0) {
-        Show-Message (Get-Phrase 'Done' $job.Number) 'Happy' $output
-        Start-Motion 'Hop'
-    }
-    else {
-        Show-Message (Get-Phrase 'Failed' $exitCode) 'Sad' $output
-        Start-Motion 'Shake'
-    }
-    # ほかのアプリで作業中かもしれないので、前面やフォーカスは奪わない
-    $ui.Bubble.Visibility = 'Visible'
-    $ui.Input.SelectAll()
 }
 
-function Invoke-RunButton {
-    if ($script:job) { Stop-InquiryScript $script:job 'cancel'; return }
-    try {
-        $config = Get-AppConfig
-        $number = ConvertTo-InquiryNumber $ui.Input.Text
-        if (-not (Test-InquiryNumber $config $number)) {
-            if ($number) { $text = Get-Phrase 'Invalid' }
-            else { $text = Get-Phrase 'Empty' }
+# 終わった処理の結果を、一覧とキャラクターで知らせる
+function Complete-Job([hashtable]$Job) {
+    $Job.Clock.Stop()
+    $Job.EndedAt = $Job.Clock.Elapsed
+    $exitCode = ''
+    if ($Job.Process) { $exitCode = $Job.Process.ExitCode }
+    if ($Job.State -eq 'run') { if ($exitCode -eq 0) { $Job.State = 'done' } else { $Job.State = 'fail' } }
+    switch ($Job.State) {
+        'done' { Show-Message (Get-Phrase 'Done' $Job.Number) 'Happy' ''; Start-Motion 'Hop' }
+        'cancel' { Show-Message (Get-Phrase 'Cancelled' '' $Job.Number) 'Normal' '' }
+        'timeout' { Show-Message (Get-Phrase 'TimedOut' $Job.Timeout $Job.Number) 'Sad' ''; Start-Motion 'Shake' }
+        'fail' {
+            if ($Job.Process) { $text = Get-Phrase 'Failed' $exitCode $Job.Number } else { $text = Get-Phrase 'CannotRun' }
             Show-Message $text 'Sad' ''
             Start-Motion 'Shake'
-            Set-InputFocus
-            return
         }
-        $script:job = Start-InquiryScript $config $number
+    }
+    # 次の番号を入力中かもしれないので、入力欄やフォーカスには触らない
+    $ui.Bubble.Visibility = 'Visible'
+}
+
+# タイマーから 0.3 秒ごとに呼ばれる
+function Update-Job {
+    foreach ($job in @($script:jobs | Where-Object { $_.Process -and $null -eq $_.EndedAt })) {
+        Read-JobOutput $job
+        if (-not $job.Process.HasExited) {
+            if ($job.Timeout -gt 0 -and $job.Clock.Elapsed.TotalSeconds -ge $job.Timeout) { Stop-InquiryJob $job 'timeout' }
+            continue
+        }
+        # 出力を読み切るまで待つ。ただし、起動された別アプリが出力を握ったままなら 2 秒であきらめる
+        # （Process.ExitTime は終了直後にでたらめな値を返すことがあるので使わない）
+        if (-not $job.Quiet.IsRunning) { $job.Quiet.Start() }
+        $open = @($job.Streams | Where-Object { -not $_.Closed }).Count
+        if ($open -gt 0 -and $job.Quiet.Elapsed.TotalSeconds -lt 2) { continue }
+        Complete-Job $job
+    }
+    Start-WaitingJob
+    Update-JobView
+    if (-not @($script:jobs | Where-Object { Test-ActiveJob $_ }).Count) { $timer.Stop() }
+}
+
+# 番号を 1 件受け付ける。受け付けたら $true
+function Submit-Number([string]$Text) {
+    try {
+        $config = Get-AppConfig
+        $number = ConvertTo-InquiryNumber $Text
+        $refusal = ''
+        if (-not $number) { $refusal = 'Empty' }
+        elseif (-not (Test-InquiryNumber $config $number)) { $refusal = 'Invalid' }
+        elseif (@($script:jobs | Where-Object { $_.Number -eq $number -and (Test-ActiveJob $_) }).Count) { $refusal = 'Busy' }
+        if ($refusal) {
+            Show-Message (Get-Phrase $refusal $number) 'Sad' ''
+            Start-Motion 'Shake'
+            return $false
+        }
+        $job = New-InquiryJob $config $number
+        $script:maxParallel = [int]$config.maxParallel
     }
     catch {
         Show-Message (Get-Phrase 'CannotRun') 'Sad' $_.Exception.Message
         Start-Motion 'Shake'
-        return
+        return $false
     }
-    $ui.Input.Text = $number
-    $ui.Input.IsReadOnly = $true
-    $ui.RunButton.Content = 'やめる'
+    $script:jobs.Add($job)
+    Add-JobRow $job
     Show-Message (Get-Phrase 'Working' $number) 'Normal' ''
-    Start-Motion 'Work'
-    Switch-WorkMotion $true
+    Start-WaitingJob
+    if ($job.State -eq 'wait') { Show-Message (Get-Phrase 'Queued' $number) 'Normal' '' }
+    Update-JobView
     $timer.Start()
+    return $true
+}
+
+function Invoke-RunButton {
+    if (Submit-Number $ui.Input.Text) {
+        $ui.Input.Clear()
+        if (-not $script:jobsOpened) { Show-JobWindow $false }      # 2 回目からは、閉じたままにしたい人のために勝手に開かない
+    }
+    Set-InputFocus
+}
+
+# ---- 進捗ウィンドウ ----
+
+$StateLooks = @{
+    wait    = @{ Text = '順番待ち'; Color = '#C9B8AA' }
+    run     = @{ Text = '実行中'; Color = '#F0A63A' }
+    done    = @{ Text = 'できた'; Color = '#5FA85B' }
+    fail    = @{ Text = '失敗'; Color = '#D9534F' }
+    cancel  = @{ Text = '中止'; Color = '#8A7568' }
+    timeout = @{ Text = '時間切れ'; Color = '#D9534F' }
+}
+
+function Add-JobRow([hashtable]$Job) {
+    $dot = New-Object Windows.Shapes.Ellipse
+    $dot.Width = 10; $dot.Height = 10
+    $dot.Margin = '2,0,10,0'
+    $title = New-Object Windows.Controls.TextBlock
+    $title.Text = $Job.Number
+    $title.FontWeight = 'Bold'
+    $title.TextTrimming = 'CharacterEllipsis'
+    $state = New-Object Windows.Controls.TextBlock
+    $state.FontSize = 12
+    $state.Margin = '0,2,0,0'
+    $texts = New-Object Windows.Controls.StackPanel
+    [void]$texts.Children.Add($title)
+    [void]$texts.Children.Add($state)
+    $panel = New-Object Windows.Controls.DockPanel
+    [void]$panel.Children.Add($dot)
+    [void]$panel.Children.Add($texts)
+    $item = New-Object Windows.Controls.ListBoxItem
+    $item.Content = $panel
+    $item.Tag = $Job
+    $item.ToolTip = $Job.Number
+    $Job.Row = @{ Item = $item; Dot = $dot; State = $state; Look = '' }
+    # 見ている途中の結果から勝手に移らないよう、選ぶのは最初の 1 件だけ
+    $jobsUi.List.Items.Insert(0, $item)
+    if ($null -eq $jobsUi.List.SelectedItem) { $jobsUi.List.SelectedItem = $item }
+}
+
+function Get-SelectedJob {
+    $item = $jobsUi.List.SelectedItem
+    if ($item) { $item.Tag }
+}
+
+# 出力をためる。一覧で選ばれている処理なら、その場で画面にも足す
+function Add-JobText([hashtable]$Job, [string]$Text) {
+    if (-not $Text) { return }
+    [void]$Job.Output.Append($Text)
+    if ($Job -ne (Get-SelectedJob)) { return }
+    # 途中を読み返しているときは、勝手にスクロールしない
+    $box = $jobsUi.Output
+    $following = $box.VerticalOffset + $box.ViewportHeight -ge $box.ExtentHeight - 4
+    $box.AppendText($Text)
+    if ($following) { $box.ScrollToEnd() }
+}
+
+function Get-JobStateText([hashtable]$Job) {
+    $text = $StateLooks[$Job.State].Text
+    if ($Job.State -eq 'fail' -and $Job.Process) { $text += "（終了コード $($Job.Process.ExitCode)）" }
+    if ($Job.Process) {
+        $elapsed = $Job.Clock.Elapsed
+        $text += '  {0}:{1:00}' -f [int][Math]::Floor($elapsed.TotalMinutes), $elapsed.Seconds
+    }
+    $text
+}
+
+# 一覧・ボタン・キャラクターの動きを、いまの状態に合わせる
+function Update-JobView {
+    foreach ($job in $script:jobs) {
+        $text = Get-JobStateText $job
+        if ($job.Row.Look -eq $text) { continue }
+        $job.Row.Look = $text
+        $job.Row.State.Text = $text
+        $job.Row.Dot.Fill = $StateLooks[$job.State].Color
+    }
+    $waiting = @($script:jobs | Where-Object { $_.State -eq 'wait' }).Count
+    $running = @($script:jobs | Where-Object { Test-ActiveJob $_ }).Count - $waiting
+    $ended = $script:jobs.Count - $waiting - $running
+    $summary = "実行中 $running・待ち $waiting・終了 $ended"
+    if ($jobsUi.Summary.Text -ne $summary) {
+        $jobsUi.Summary.Text = $summary
+        $ui.JobsButton.Content = "進捗を見る（$summary）"
+    }
+    if ($script:jobs.Count) { $ui.JobsButton.Visibility = 'Visible' } else { $ui.JobsButton.Visibility = 'Collapsed' }
+    $jobsUi.ClearButton.IsEnabled = $ended -gt 0
+
+    $selected = Get-SelectedJob
+    if ($selected) { $title = "$($selected.Number)  $($selected.Row.Look)" } else { $title = '番号を渡すと、ここに進捗が出るよ。' }
+    if ($jobsUi.Title.Text -ne $title) { $jobsUi.Title.Text = $title }
+    $active = $null -ne $selected -and (Test-ActiveJob $selected)
+    $jobsUi.StopButton.IsEnabled = $active
+    $jobsUi.RetryButton.IsEnabled = $null -ne $selected -and -not $active
+    $jobsUi.CopyButton.IsEnabled = $null -ne $selected
+
+    $busy = $running -gt 0
+    if ($busy -ne $script:working) {
+        $script:working = $busy
+        if ($busy) { Start-Motion 'Work' } else { $window.Resources['Work'].Remove($window) }
+        Switch-WorkMotion $busy
+    }
+}
+
+function Show-SelectedJob {
+    $job = Get-SelectedJob
+    if ($job) { $jobsUi.Output.Text = $job.Output.ToString() } else { $jobsUi.Output.Clear() }
+    if ($job -and (Test-ActiveJob $job)) { $jobsUi.Output.ScrollToEnd() } else { $jobsUi.Output.ScrollToHome() }
+    $jobsUi.CopyButton.Content = '結果をコピー'
+    Update-JobView
+}
+
+function Clear-EndedJob {
+    foreach ($job in @($script:jobs | Where-Object { -not (Test-ActiveJob $_) })) {
+        [void]$script:jobs.Remove($job)
+        $jobsUi.List.Items.Remove($job.Row.Item)
+    }
+    if ($null -eq $jobsUi.List.SelectedItem -and $jobsUi.List.Items.Count) { $jobsUi.List.SelectedIndex = 0 }
+    Update-JobView
+}
+
+# $Activate が $false なら、入力中のフォーカスを奪わずに出す
+function Show-JobWindow([bool]$Activate) {
+    if (-not $script:jobsOpened) {
+        # 初回はキャラクターの左どなり。入らなければ右どなり
+        $script:jobsOpened = $true
+        $left = $window.Left - $jobsWindow.Width - 8
+        if ($left -lt [Windows.SystemParameters]::VirtualScreenLeft) { $left = $window.Left + $window.Width + 8 }
+        $jobsWindow.Left = $left
+        $jobsWindow.Top = [Math]::Max([Windows.SystemParameters]::VirtualScreenTop, $window.Top + $window.Height - $jobsWindow.Height - 12)
+    }
+    $jobsWindow.ShowActivated = $Activate
+    $jobsWindow.Show()
+    if ($Activate) {
+        if ($jobsWindow.WindowState -eq 'Minimized') { $jobsWindow.WindowState = 'Normal' }
+        [void]$jobsWindow.Activate()
+    }
+}
+
+function Copy-ToClipboard([string]$Text, $Button) {
+    try {
+        [Windows.Clipboard]::SetDataObject($Text, $true)
+        $Button.Content = 'コピーしたよ！'
+    }
+    catch { $Button.Content = 'もういちど押してね' }
 }
 
 # ---- 見た目 ----
@@ -279,10 +484,10 @@ function Show-Message([string]$Text, [string]$Face, [string]$Detail) {
     }
 }
 
-function Get-Phrase([string]$Name, $Value) {
+function Get-Phrase([string]$Name, $Value, [string]$Number) {
     $phrase = $script:character.Art.Resources["Say.$Name"]
     if (-not $phrase) { $phrase = $DefaultPhrases[$Name] }
-    [string]::Format($phrase, [string]$Value)
+    [string]::Format($phrase, [string]$Value, $Number)
 }
 
 # キャラクターが WorkMotion を持っていれば、処理中だけ動かす
@@ -311,7 +516,6 @@ function Show-Bubble {
 
 function Hide-Bubble {
     $ui.Bubble.Visibility = 'Collapsed'
-    if ($script:job) { return }
     Show-Message (Get-Phrase 'Greeting') 'Normal' ''
     $ui.Input.Clear()
 }
@@ -341,7 +545,10 @@ function Set-Color([string]$Name) {
         $script:character.Color = $palette.Name
     }
     foreach ($item in $colorMenu.DropDownItems) { $item.Checked = $item.Text -eq $script:character.Color }
-    if ($window.IsLoaded) { $window.UpdateLayout() }
+    if ($window.IsLoaded) {
+        $window.UpdateLayout()
+        $jobsWindow.Icon = New-CharacterImage
+    }
     if ($script:tray) { Update-TrayIcon }
 }
 
@@ -379,7 +586,7 @@ function Set-Character([string]$Id, [string]$Color) {
         $window.UpdateLayout()
         Start-Motion 'Idle'
     }
-    if ($script:job) { Switch-WorkMotion $true }
+    if ($script:working) { Switch-WorkMotion $true }
     Set-Color $Color
 }
 
@@ -399,7 +606,7 @@ function Restore-Character {
 
 function Update-TrayIcon {
     $tray.Text = "$($script:character.Name)アシスタント"
-    $tray.Icon = New-CharacterIcon
+    $tray.Icon = New-CharacterIcon (New-CharacterImage)
 }
 
 # 吹き出し表示中はウィンドウ全体、非表示中はキャラクターだけを画面内に収める
@@ -458,7 +665,7 @@ function Switch-AutoStart {
     else { Set-ItemProperty -Path $RunKey -Name $RunName -Value $AutoStartCommand }
 }
 
-function New-CharacterIcon {
+function New-CharacterImage {
     $brush = New-Object Windows.Media.VisualBrush $ui.Character
     $brush.Stretch = 'Uniform'
     $visual = New-Object Windows.Media.DrawingVisual
@@ -467,6 +674,10 @@ function New-CharacterIcon {
     $context.Close()
     $bitmap = New-Object Windows.Media.Imaging.RenderTargetBitmap 32, 32, 96, 96, ([Windows.Media.PixelFormats]::Pbgra32)
     $bitmap.Render($visual)
+    $bitmap
+}
+
+function New-CharacterIcon([Windows.Media.Imaging.BitmapSource]$Bitmap) {
     $encoder = New-Object Windows.Media.Imaging.PngBitmapEncoder
     $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
     $stream = New-Object IO.MemoryStream
@@ -475,10 +686,16 @@ function New-CharacterIcon {
 }
 
 function Exit-Assistant {
-    if ($script:job) {
-        $answer = [Windows.MessageBox]::Show('まだ処理中だよ。中止しておわる？', $script:character.Name, 'YesNo', 'Question', 'No')
+    $active = @($script:jobs | Where-Object { Test-ActiveJob $_ }).Count
+    if ($script:jobs.Count) {
+        if ($active) { $question = "$active 件がまだ終わっていないよ。中止しておわる？" } else { $question = '進捗ウィンドウの結果は消えるけど、おわる？' }
+        $answer = [Windows.MessageBox]::Show($question, $script:character.Name, 'YesNo', 'Question', 'No')
         if ($answer -ne 'Yes') { return }
-        if ($script:job) { Stop-InquiryScript $script:job 'cancel' }
+        $timer.Stop()
+        # 待っている分を先に取り消し、止めたすきに始まらないようにする
+        foreach ($state in 'wait', 'run') {
+            foreach ($job in @($script:jobs | Where-Object { $_.State -eq $state })) { Stop-InquiryJob $job 'cancel' }
+        }
     }
     [Windows.Application]::Current.Shutdown()
 }
@@ -487,17 +704,24 @@ function Exit-Assistant {
 
 $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'MainWindow.xaml')))
 $ui = @{}
-foreach ($name in 'Bubble', 'Character', 'ResultPanel', 'Message', 'Hint', 'Input', 'Result', 'RunButton', 'CopyButton', 'CloseButton') {
+foreach ($name in 'Bubble', 'Character', 'ResultPanel', 'Message', 'Hint', 'Input', 'Result', 'RunButton', 'CopyButton', 'CloseButton', 'JobsButton') {
     $ui[$name] = $window.FindName($name)
+}
+$jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'JobsWindow.xaml')))
+$jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
+$jobsUi = @{}
+foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton') {
+    $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
 $timer = New-Object Windows.Threading.DispatcherTimer
-$timer.Interval = [timespan]::FromMilliseconds(100)
+$timer.Interval = [timespan]::FromMilliseconds(300)
 $timer.add_Tick({ Update-Job })
 
 $menu = New-Object Windows.Forms.ContextMenuStrip
 $toggleItem = $menu.Items.Add('かくす')
 $toggleItem.add_Click({ if ($window.IsVisible) { $window.Hide() } else { Show-Bubble } })
+$menu.Items.Add('進捗を見る').add_Click({ Show-JobWindow $true })
 $characterMenu = $menu.Items.Add('キャラクター')
 $colorMenu = $menu.Items.Add('いろ')
 $characters = @(Get-Character)
@@ -534,20 +758,23 @@ $ui.Character.add_MouseRightButtonUp({
 })
 $ui.CloseButton.add_Click({ Hide-Bubble })
 $ui.RunButton.add_Click({ Invoke-RunButton })
-$ui.CopyButton.add_Click({
-    try {
-        [Windows.Clipboard]::SetDataObject($ui.Result.Text, $true)
-        $ui.CopyButton.Content = 'コピーしたよ！'
-    }
-    catch { $ui.CopyButton.Content = 'もういちど押してね' }
+$ui.CopyButton.add_Click({ Copy-ToClipboard $ui.Result.Text $ui.CopyButton })
+$ui.JobsButton.add_Click({ Show-JobWindow $true })
+$jobsUi.List.add_SelectionChanged({ Show-SelectedJob })
+$jobsUi.StopButton.add_Click({ Stop-InquiryJob (Get-SelectedJob) 'cancel'; Update-JobView })
+$jobsUi.RetryButton.add_Click({
+    if (Submit-Number (Get-SelectedJob).Number) { $jobsUi.List.SelectedIndex = 0 } else { $ui.Bubble.Visibility = 'Visible' }
 })
+$jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Get-SelectedJob).Output.ToString().Trim() $jobsUi.CopyButton })
+$jobsUi.ClearButton.add_Click({ Clear-EndedJob })
+$jobsWindow.add_Closing({ $_.Cancel = $true; $jobsWindow.Hide() })      # 閉じても処理は続く
 $ui.Input.add_TextChanged({
     if ($ui.Input.Text) { $ui.Hint.Visibility = 'Collapsed' } else { $ui.Hint.Visibility = 'Visible' }
 })
 $ui.Input.add_KeyDown({
     if ($_.Key -ne 'Return') { return }
     $_.Handled = $true
-    if (-not $script:job) { Invoke-RunButton }      # Enter 連打で中止にならないようにする
+    if (-not $_.IsRepeat) { Invoke-RunButton }      # 押しっぱなしで何度も送らない
 })
 $window.add_PreviewKeyDown({ if ($_.Key -eq 'Escape') { Hide-Bubble } })
 $window.add_Closing({ $_.Cancel = $true; $window.Hide() })     # Alt+F4 では終了せず、しまうだけ
