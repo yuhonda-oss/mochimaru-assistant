@@ -91,10 +91,11 @@ function ask {
     if ($Resume) { $options += "--resume=$Resume" }
     else {
         if (-not $Prompt) { $Prompt = 'Hello' }
-        $options += '--interactive', "$CaseNumber $Prompt"
+        $Prompt = "$CaseNumber $Prompt"
         # 会話の ID。もちまるから呼ばれたときだけ、実行ごとに違う値が入る
         if ($env:MOCHIMARU_SESSION_ID) { $options += "--session-id=$env:MOCHIMARU_SESSION_ID" }
     }
+    if ($Prompt) { $options += '--interactive', $Prompt }       # 再開だけのときは付けない
     copilot @options @Rest
 }
 ```
@@ -104,16 +105,16 @@ function ask {
 "parameterName": "CaseNumber",
 "promptParameterName": "Prompt",
 "followUpCommand": "ask",
-"followUpArguments": ["-Resume", "{session}", "--prompt={prompt}"],
+"followUpArguments": ["-Resume", "{session}", "-Prompt", "{prompt}"],
 "terminalArguments": ["-Resume", "{session}"],
 ```
 
-`copilot` を直接呼ぶなら、`followUpCommand` を `"copilot"`、`-Resume` の部分を `"--resume={session}"` にします。
+関数を作らず `copilot` を直接呼ぶなら、`followUpCommand` を `"copilot"`、`followUpArguments` を `["--resume={session}", "--prompt={prompt}"]`、`terminalArguments` を `["--resume={session}"]` にします。
 設定すると、進捗ウィンドウに追加プロンプトの欄と「ターミナルでひらく」が出ます。どちらも、その番号の処理が終わってから使えます。
 
 - `{session}` は会話の ID、`{prompt}` は入力した文章に置き換わります。
 - 実行する場所は、最初に `copilot` を呼んだときのフォルダーです。スクリプトの中で `cd` していても、番号ごとに覚えて同じ場所で続けます。覚えられるのは、`command` でプロファイルの関数を呼ぶ場合だけです。それ以外や、スクリプトが別の PowerShell を起動してから `cd` する場合は、ユーザーフォルダーなど別の場所になることがあります。
-- ターミナルで開いている間は、同じ番号に追加のプロンプトを送らないでください。会話が混ざるおそれがあります。
+- 追加のプロンプトを送る前に、その会話を開いているターミナルを閉じてください。開いたままだと、Copilot CLI が `SessionInUseError` で止めます。
 
 ### 設定の一覧
 
