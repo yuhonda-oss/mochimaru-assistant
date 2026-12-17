@@ -5,10 +5,13 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
 
 $AppRoot = $PSScriptRoot
-$ConfigPath = Join-Path $AppRoot 'config.json'
+$DefaultConfigPath = Join-Path $AppRoot 'config.json'
 $ProfileRunnerPath = Join-Path $AppRoot 'Invoke-ProfileCommand.ps1'
-$PositionPath = Join-Path $env:LOCALAPPDATA 'MochimaruAssistant\position.txt'
-$CharacterPath = Join-Path $env:LOCALAPPDATA 'MochimaruAssistant\character.txt'
+$DataFolder = Join-Path $env:USERPROFILE '.mochimaru'
+$UserConfigPath = Join-Path $DataFolder 'config.json'
+$PositionPath = Join-Path $DataFolder 'position.txt'
+$CharacterPath = Join-Path $DataFolder 'character.txt'
+$TemplatesPath = Join-Path $DataFolder 'prompts.json'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'MochimaruAssistant'
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'     # 7 から起動されても 5.1 を指す
@@ -26,6 +29,7 @@ $DefaultPhrases = @{
     Failed    = '{1} は、うまくいかなかったみたい…（終了コード {0}）'
     Cancelled = '{1} の処理を中止したよ。'
     TimedOut  = '{1} は{0}秒たっても終わらないから、中止したよ。'
+    Saved     = '定型文に追加したよ。'
     CannotRun = '実行できなかったよ。設定をたしかめてほしいな…'
 }
 $MaxOutputLength = 300000      # 1 件あたりの文字数
@@ -37,17 +41,42 @@ $script:maxParallel = 0
 $script:calls = @{}       # 番号ごとの、受け付けた回数
 $script:working = $false
 $script:jobsOpened = $false
+$script:imeBefore = $null
+$script:templates = New-Object Collections.Generic.List[hashtable]      # 定型文。Name と Text
+$script:loadingTemplate = $false
 $script:character = $null
 $script:tray = $null
 
 # ---- 設定 ----
 
+# 自分用の設定があれば、付属の config.json の代わりに使う
+function Get-ConfigPath {
+    if (Test-Path -LiteralPath $UserConfigPath -PathType Leaf) { $UserConfigPath } else { $DefaultConfigPath }
+}
+
+# 自分用の設定がなければ、いまの設定を写してから開く
+function Open-Config {
+    try {
+        if (-not (Test-Path -LiteralPath $UserConfigPath)) {
+            [void](New-Item -ItemType Directory -Force $DataFolder)
+            Copy-Item -LiteralPath $DefaultConfigPath -Destination $UserConfigPath
+        }
+        Start-Process notepad.exe -ArgumentList "`"$UserConfigPath`""
+    }
+    catch {
+        Show-Message '設定ファイルをひらけなかったよ…' 'Sad' $_.Exception.Message
+        $ui.Bubble.Visibility = 'Visible'
+    }
+}
+
 # 実行のたびに読み直すので、config.json を編集しても再起動は不要
 function Get-AppConfig {
+    $configPath = Get-ConfigPath
     $config = @{
         command         = ''
         scriptPath      = ''
         parameterName   = ''
+        promptParameterName = ''
         extraArguments  = @()
         inputPattern    = '^[0-9A-Za-z][0-9A-Za-z-]{0,31}$'
         inputHint       = '例: 12345678'
@@ -60,9 +89,9 @@ function Get-AppConfig {
         terminalArguments = @('--resume={session}')
         outputEncoding  = ''
     }
-    if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "config.json が見つからないよ。`n$ConfigPath" }
-    try { $json = [IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json }
-    catch { throw "config.json の書き方がおかしいみたい。パスの \ は \\ と2つ書いてね。`n$($_.Exception.Message)" }
+    if (-not (Test-Path -LiteralPath $configPath)) { throw "config.json が見つからないよ。`n$configPath" }
+    try { $json = [IO.File]::ReadAllText($configPath) | ConvertFrom-Json }
+    catch { throw "config.json の書き方がおかしいみたい。パスの \ は \\ と2つ書いてね。`n$configPath`n$($_.Exception.Message)" }
     foreach ($property in $json.PSObject.Properties) {
         if ($null -ne $property.Value) { $config[$property.Name] = $property.Value }
     }
@@ -115,13 +144,18 @@ function Get-PowerShellPath([hashtable]$Config) {
 }
 
 # 起動するプログラムと引数を、ファイルの種類に合わせて組み立てる
-function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number) {
+function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number, [string]$Prompt) {
     $values = @()
     if ($Target -eq $ProfileRunnerPath) { $values += $Config.command.Trim() }
     if (-not [string]::IsNullOrWhiteSpace($Config.parameterName)) {
         $values += '-' + $Config.parameterName.Trim().TrimStart('-')
     }
     $values += $Number
+    if ($Prompt) {
+        $values += '-' + $Config.promptParameterName.Trim().TrimStart('-')
+        # 呼び出し役には環境変数で渡し、{prompt} と置き換えてもらう（Set-FollowUp と同じ）
+        if ($Target -eq $ProfileRunnerPath) { $values += '{prompt}' } else { $values += $Prompt }
+    }
     $values += @($Config.extraArguments)
     $line = ($values | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' '
 
@@ -146,10 +180,17 @@ function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number)
     throw "この種類のファイルは実行できないよ（.ps1 / .cmd / .bat / .exe だけ）。`n$Target"
 }
 
+# このコマンドが呼ばれたときのフォルダーを覚える。最初の実行にも使う関数は、cd する前に呼ばれるので見張らない
+function Get-WatchName([hashtable]$Config) {
+    $names = @('copilot')
+    if ("$($Config.followUpCommand)".Trim() -ne "$($Config.command)".Trim()) { $names += [IO.Path]::GetFileNameWithoutExtension("$($Config.followUpCommand)".Trim()) }
+    ($names | Where-Object { $_ } | Select-Object -Unique) -join '|'
+}
+
 # 1 件分の処理。State は wait → run → done / fail / cancel / timeout と進む
-function New-InquiryJob([hashtable]$Config, [string]$Number) {
+function New-InquiryJob([hashtable]$Config, [string]$Number, [string]$Prompt) {
     $target = Resolve-Target $Config
-    $launch = Get-LaunchCommand $Config $target $Number
+    $launch = Get-LaunchCommand $Config $target $Number $Prompt
     # コマンドは、ターミナルを開いた直後と同じくユーザーフォルダーで動かす
     if ([string]::IsNullOrWhiteSpace($Config.command)) { $folder = Split-Path -Parent $target } else { $folder = $env:USERPROFILE }
 
@@ -164,11 +205,12 @@ function New-InquiryJob([hashtable]$Config, [string]$Number) {
         Number   = $Number
         Label    = $Number      # 一覧での名前。同じ番号の 2 回目からは回数を付ける
         Session  = [guid]::NewGuid().ToString()     # Copilot CLI の会話を、あとで指定して再開するための ID
-        Prompt   = ''       # 追加のプロンプト
+        Prompt   = $Prompt      # 次に送るプロンプト
+        First    = $Prompt      # 最初のプロンプト（もう一度、で使う）
         Draft    = ''       # 入力しかけの追加プロンプト
         Home     = ''       # copilot を呼んだときのフォルダー。会話の続きもここで動かす
         HomeFile = Join-Path ([IO.Path]::GetTempPath()) "mochimaru-$([guid]::NewGuid()).txt"     # 呼び出し役が Home を書き込む
-        Watch    = [IO.Path]::GetFileNameWithoutExtension("$($Config.followUpCommand)".Trim())
+        Watch    = Get-WatchName $Config
         Started  = $false
         Limit    = $MaxOutputLength
         State    = 'wait'
@@ -354,7 +396,7 @@ function Update-Job {
 }
 
 # 番号を 1 件受け付ける。受け付けたら $true
-function Submit-Number([string]$Text) {
+function Submit-Number([string]$Text, [string]$Prompt) {
     try {
         $config = Get-AppConfig
         $number = ConvertTo-InquiryNumber $Text
@@ -366,7 +408,9 @@ function Submit-Number([string]$Text) {
             Start-Motion 'Shake'
             return $false
         }
-        $job = New-InquiryJob $config $number
+        $Prompt = $Prompt.Trim()
+        if ([string]::IsNullOrWhiteSpace($config.promptParameterName)) { $Prompt = '' }
+        $job = New-InquiryJob $config $number $Prompt
         $script:maxParallel = [int]$config.maxParallel
     }
     catch {
@@ -379,6 +423,7 @@ function Submit-Number([string]$Text) {
     $script:jobs.Add($job)
     Update-FollowUpPanel $config
     Add-JobRow $job
+    if ($Prompt) { Add-JobText $job "▶ $Prompt`r`n`r`n" }
     Show-Message (Get-Phrase 'Working' $job.Label) 'Normal' ''
     Start-WaitingJob
     if ($job.State -eq 'wait') { Show-Message (Get-Phrase 'Queued' $job.Label) 'Normal' '' }
@@ -388,8 +433,9 @@ function Submit-Number([string]$Text) {
 }
 
 function Invoke-RunButton {
-    if (Submit-Number $ui.Input.Text) {
+    if (Submit-Number $ui.Input.Text $ui.PromptInput.Text) {
         $ui.Input.Clear()
+        $ui.PromptInput.Clear()        # 前の番号のプロンプトを、次の番号へ送らないように
         if (-not $script:jobsOpened) { Show-JobWindow $false }      # 2 回目からは、閉じたままにしたい人のために勝手に開かない
     }
     Set-InputFocus
@@ -415,7 +461,7 @@ function Send-FollowUp {
     $timer.Start()
 }
 
-# 会話を新しいターミナルで引き継ぐ
+# 会話をターミナルで引き継ぐ
 function Open-Terminal {
     $job = Get-SelectedJob
     if (-not $job -or -not $job.Started -or (Test-ActiveJob $job)) { return }
@@ -423,12 +469,24 @@ function Open-Terminal {
     try {
         $config = Get-AppConfig
         $words = @($config.followUpCommand.Trim()) + @($config.terminalArguments | ForEach-Object { "$_".Replace('{session}', $job.Session) })
-        $command = '& ' + (($words | ForEach-Object { "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "'" }) -join ' ')
+        # -Resume のような引数名は、引用符で囲むとただの文字列になってしまうので囲まない
+        $command = '& ' + (($words | ForEach-Object {
+            if ($_ -match '^-[A-Za-z]\w*$') { $_ } else { "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "'" }
+        }) -join ' ')
         $arguments = '-NoExit -ExecutionPolicy {0} -Command {1}' -f $config.executionPolicy, (ConvertTo-QuotedArgument $command)
         if ($PSVersionTable.PSEdition -eq 'Core') { $env:PSModulePath = $null }     # Start-InquiryJob と同じ理由
         # Start-Process は [ ] を含むフォルダーを扱えないことがあるので使わない
-        $info = New-Object Diagnostics.ProcessStartInfo (Get-PowerShellPath $config), $arguments
-        $info.WorkingDirectory = Get-SessionFolder $job
+        $shell = Get-PowerShellPath $config
+        $folder = Get-SessionFolder $job
+        if (Get-Command -Name wt.exe -CommandType Application -ErrorAction SilentlyContinue) {
+            # Windows Terminal があれば使う。1 つのウィンドウにまとめ、番号を名前にしたタブで開く
+            $words = @('-w', 'mochimaru', 'new-tab', '--title', $job.Label, '--suppressApplicationTitle', '-d', $folder, $shell)
+            $arguments = (($words | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' ') + ' ' + $arguments
+            $arguments = $arguments.Replace(';', '\;')      # wt では ; が命令の区切りになる
+            $shell = 'wt.exe'
+        }
+        $info = New-Object Diagnostics.ProcessStartInfo $shell, $arguments
+        $info.WorkingDirectory = $folder
         $info.UseShellExecute = $true
         [void][Diagnostics.Process]::Start($info)
     }
@@ -440,6 +498,179 @@ function Show-JobError($ErrorRecord) {
     Show-Message (Get-Phrase 'CannotRun') 'Sad' $ErrorRecord.Exception.GetBaseException().Message
     $ui.Bubble.Visibility = 'Visible'
     Start-Motion 'Shake'
+}
+
+# ---- 定型文 ----
+
+function Read-Template {
+    $script:templates.Clear()
+    if (-not (Test-Path -LiteralPath $TemplatesPath)) {
+        # はじめての人向けの例。消したあとは、ファイルが残るので復活しない
+        $script:templates.Add(@{ Name = '状況をまとめて'; Text = 'この番号の状況を調べて、短くまとめてください。' })
+        $script:templates.Add(@{ Name = '原因を調べて'; Text = "この番号で起きていることの原因を調べてください。`n根拠になったログやファイルも教えてください。" })
+        return
+    }
+    try {
+        foreach ($entry in ([IO.File]::ReadAllText($TemplatesPath) | ConvertFrom-Json).prompts) {
+            $script:templates.Add(@{ Name = [string]$entry.name; Text = [string]$entry.text })
+        }
+    }
+    catch {
+        # 壊れたファイルを上書きで失わないよう、別名で残す
+        $script:templates.Clear()
+        try { Copy-Item -LiteralPath $TemplatesPath -Destination "$TemplatesPath.broken" -Force } catch { }
+        Show-Message '定型文を読み込めなかったよ…' 'Sad' "元のファイルはここに残したよ。`n$TemplatesPath.broken"
+    }
+}
+
+function Save-Template {
+    try {
+        [void](New-Item -ItemType Directory -Force (Split-Path -Parent $TemplatesPath))
+        $entries = @($script:templates | ForEach-Object { [ordered]@{ name = $_.Name; text = $_.Text } })
+        $json = ConvertTo-Json -InputObject @{ prompts = $entries } -Depth 3
+        # 書いている途中で止まっても元のファイルが残るよう、別名で書いてから入れ替える
+        [IO.File]::WriteAllText("$TemplatesPath.new", $json)
+        Move-Item -LiteralPath "$TemplatesPath.new" -Destination $TemplatesPath -Force
+    }
+    catch {
+        Show-Message '定型文を保存できなかったよ…' 'Sad' $_.Exception.Message
+        $ui.Bubble.Visibility = 'Visible'
+    }
+}
+
+function Get-TemplateTitle([hashtable]$Template) {
+    $title = $Template.Name.Trim()
+    if (-not $title) { $title = $Template.Text.Trim().Split([char[]]"`r`n")[0] }
+    if (-not $title) { $title = '（からっぽ）' }
+    if ($title.Length -gt 30) { $title = $title.Substring(0, 30) + '…' }
+    $title
+}
+
+# TextBlock に入れるのは、文字の _ がショートカットの指定とみなされて消えるのを防ぐため
+function New-TitleText([string]$Text) {
+    $block = New-Object Windows.Controls.TextBlock
+    $block.Text = $Text
+    $block.TextTrimming = 'CharacterEllipsis'
+    $block
+}
+
+function Add-MenuEntry($Menu, [string]$Text, $Tag, [scriptblock]$Action) {
+    $item = New-Object Windows.Controls.MenuItem
+    $item.Header = New-TitleText $Text
+    $item.Tag = $Tag
+    $item.add_Click($Action)
+    [void]$Menu.Items.Add($item)
+    $item
+}
+
+function Show-TemplateMenu {
+    $templateMenu.Items.Clear()
+    foreach ($template in $script:templates) {
+        if (-not $template.Text.Trim()) { continue }
+        $item = Add-MenuEntry $templateMenu (Get-TemplateTitle $template) $template { Use-Template $this.Tag }
+        $item.ToolTip = $template.Text
+    }
+    if ($templateMenu.Items.Count) { [void]$templateMenu.Items.Add((New-Object Windows.Controls.Separator)) }
+    $item = Add-MenuEntry $templateMenu 'いまの文章を定型文に追加' $null { Add-CurrentPrompt }
+    $item.IsEnabled = [bool]$ui.PromptInput.Text.Trim()
+    [void](Add-MenuEntry $templateMenu '定型文を編集…' $null {
+        # メニューが閉じるときに元の窓へフォーカスを戻すので、閉じきってから開く
+        [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action] { Show-TemplateWindow })
+    })
+    $templateMenu.PlacementTarget = $ui.TemplateButton
+    $templateMenu.Placement = 'Bottom'
+    $templateMenu.IsOpen = $true
+}
+
+# 選んだ定型文を欄に入れる。書き足せるよう、すぐには送らない
+function Use-Template([hashtable]$Template) {
+    $ui.PromptInput.Text = $Template.Text
+    [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Input, [Action] {
+        # 番号がまだなら、先に番号を入れてもらう
+        if ($ui.Input.Text.Trim()) { [void]$ui.PromptInput.Focus() } else { [void]$ui.Input.Focus() }
+        $ui.PromptInput.CaretIndex = $ui.PromptInput.Text.Length
+    })
+}
+
+function Add-CurrentPrompt {
+    $script:templates.Add(@{ Name = ''; Text = $ui.PromptInput.Text.Trim() })
+    Save-Template
+    Update-TemplateList ($script:templates.Count - 1)
+    Show-Message (Get-Phrase 'Saved') 'Happy' ''
+}
+
+function Update-TemplateList([int]$Index) {
+    $templatesUi.List.Items.Clear()
+    foreach ($template in $script:templates) {
+        $item = New-Object Windows.Controls.ListBoxItem
+        $item.Content = New-TitleText (Get-TemplateTitle $template)
+        $item.Padding = '6'
+        $item.Tag = $template
+        [void]$templatesUi.List.Items.Add($item)
+    }
+    $templatesUi.List.SelectedIndex = [Math]::Min($Index, $script:templates.Count - 1)
+    Show-SelectedTemplate
+}
+
+function Show-SelectedTemplate {
+    $item = $templatesUi.List.SelectedItem
+    $script:loadingTemplate = $true
+    if ($item) {
+        $templatesUi.NameBox.Text = $item.Tag.Name
+        $templatesUi.TextBox.Text = $item.Tag.Text
+    }
+    else {
+        $templatesUi.NameBox.Clear()
+        $templatesUi.TextBox.Clear()
+    }
+    $script:loadingTemplate = $false
+    $templatesUi.Editor.IsEnabled = $null -ne $item
+    $templatesUi.DeleteButton.IsEnabled = $null -ne $item
+}
+
+# 入力のたびに手元へ反映し、手が止まったら保存する
+function Update-EditedTemplate {
+    $item = $templatesUi.List.SelectedItem
+    if ($script:loadingTemplate -or -not $item) { return }
+    $item.Tag.Name = $templatesUi.NameBox.Text
+    $item.Tag.Text = $templatesUi.TextBox.Text
+    $item.Content.Text = Get-TemplateTitle $item.Tag
+    $templateTimer.Stop()
+    $templateTimer.Start()
+}
+
+function Complete-TemplateEdit {
+    if (-not $templateTimer.IsEnabled) { return }
+    $templateTimer.Stop()
+    Save-Template
+}
+
+function Show-TemplateWindow {
+    Update-TemplateList ([Math]::Max(0, $templatesUi.List.SelectedIndex))
+    $templatesWindow.Icon = New-CharacterImage
+    $templatesWindow.Show()
+    if ($templatesWindow.WindowState -eq 'Minimized') { $templatesWindow.WindowState = 'Normal' }
+    [void]$templatesWindow.Activate()
+}
+
+function New-Template {
+    $script:templates.Add(@{ Name = ''; Text = '' })
+    Save-Template
+    Update-TemplateList ($script:templates.Count - 1)
+    [void]$templatesUi.NameBox.Focus()
+}
+
+function Remove-Template {
+    $item = $templatesUi.List.SelectedItem
+    if (-not $item) { return }
+    if ($item.Tag.Text.Trim()) {
+        $answer = [Windows.MessageBox]::Show($templatesWindow, "「$(Get-TemplateTitle $item.Tag)」を削除する？", '定型文', 'YesNo', 'Question', 'No')
+        if ($answer -ne 'Yes') { return }
+    }
+    $index = $templatesUi.List.SelectedIndex
+    [void]$script:templates.Remove($item.Tag)
+    Save-Template
+    Update-TemplateList $index
 }
 
 # ---- 進捗ウィンドウ ----
@@ -590,6 +821,32 @@ function Show-JobWindow([bool]$Activate) {
     }
 }
 
+# プロンプト欄の Enter は送信、Shift+Enter などは改行。変換を確定する Enter は ImeProcessed になるので当てはまらない
+function Test-SendKey([Windows.Input.KeyEventArgs]$KeyEvent) {
+    # 文字列の 'None' と比べると変換に失敗して常に不一致になるので、列挙値と比べる
+    $KeyEvent.Key -eq [Windows.Input.Key]::Return -and $KeyEvent.KeyboardDevice.Modifiers -eq [Windows.Input.ModifierKeys]::None
+}
+
+# Ctrl+Space で日本語入力を切り替える。IME の設定で割り当てていても WPF の入力欄では効かないことがあるため、
+# Ctrl を押したときから状態が変わっていなければ、こちらで切り替える
+function Update-ImeByKey([Windows.Input.KeyEventArgs]$KeyEvent) {
+    if ($KeyEvent.IsRepeat) { return }
+    if ($KeyEvent.Key -in [Windows.Input.Key]::LeftCtrl, [Windows.Input.Key]::RightCtrl) {
+        $script:imeBefore = [Windows.Input.InputMethod]::Current.ImeState
+    }
+    elseif ($KeyEvent.Key -eq [Windows.Input.Key]::Space -and $KeyEvent.KeyboardDevice.Modifiers -eq [Windows.Input.ModifierKeys]::Control) {
+        $KeyEvent.Handled = $true       # 空白が入力されないようにする
+        [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action] {
+            $ime = [Windows.Input.InputMethod]::Current
+            if ($ime.ImeState -eq $script:imeBefore) {
+                if ($ime.ImeState -eq [Windows.Input.InputMethodState]::On) { $ime.ImeState = [Windows.Input.InputMethodState]::Off }
+                else { $ime.ImeState = [Windows.Input.InputMethodState]::On }
+            }
+            $script:imeBefore = $ime.ImeState
+        })
+    }
+}
+
 function Copy-ToClipboard([string]$Text, $Button) {
     try {
         [Windows.Clipboard]::SetDataObject($Text, $true)
@@ -636,7 +893,13 @@ function Set-InputFocus {
 }
 
 function Show-Bubble {
-    try { $ui.Hint.Text = (Get-AppConfig).inputHint } catch { $ui.Hint.Text = '' }   # 詳細は実行時に伝える
+    $ui.PromptPanel.Visibility = 'Collapsed'
+    try {
+        $config = Get-AppConfig
+        $ui.Hint.Text = $config.inputHint
+        if (-not [string]::IsNullOrWhiteSpace($config.promptParameterName)) { $ui.PromptPanel.Visibility = 'Visible' }
+    }
+    catch { $ui.Hint.Text = '' }   # 詳細は実行時に伝える
     $window.Show()
     $ui.Bubble.Visibility = 'Visible'
     Move-InsideScreen $true
@@ -647,6 +910,7 @@ function Hide-Bubble {
     $ui.Bubble.Visibility = 'Collapsed'
     Show-Message (Get-Phrase 'Greeting') 'Normal' ''
     $ui.Input.Clear()
+    $ui.PromptInput.Clear()
 }
 
 # characters フォルダーの *.xaml を 1 体ずつ読み込む。Tag が表示名
@@ -784,6 +1048,22 @@ function Restore-Position {
 
 # ---- 常駐 ----
 
+# 以前の保存場所（%LOCALAPPDATA%\MochimaruAssistant）に残っている記録を引っ越す
+function Move-OldData {
+    $old = Join-Path $env:LOCALAPPDATA 'MochimaruAssistant'
+    if (-not (Test-Path -LiteralPath $old)) { return }
+    try {
+        [void](New-Item -ItemType Directory -Force $DataFolder)
+        foreach ($name in 'position.txt', 'character.txt') {
+            $from = Join-Path $old $name
+            $to = Join-Path $DataFolder $name
+            if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) { Move-Item -LiteralPath $from -Destination $to }
+        }
+        if (-not (Get-ChildItem -LiteralPath $old -Force)) { Remove-Item -LiteralPath $old }
+    }
+    catch { }       # 引っ越せなくても、初期の位置とキャラクターで始められる
+}
+
 function Test-AutoStart {
     $key = Get-ItemProperty -Path $RunKey -ErrorAction SilentlyContinue
     $null -ne $key -and $key.$RunName -eq $AutoStartCommand
@@ -827,6 +1107,7 @@ function Exit-Assistant {
         }
         foreach ($job in $script:jobs) { try { [IO.File]::Delete($job.HomeFile) } catch { } }
     }
+    Complete-TemplateEdit
     [Windows.Application]::Current.Shutdown()
 }
 
@@ -834,7 +1115,8 @@ function Exit-Assistant {
 
 $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'MainWindow.xaml')))
 $ui = @{}
-foreach ($name in 'Bubble', 'Character', 'ResultPanel', 'Message', 'Hint', 'Input', 'Result', 'RunButton', 'CopyButton', 'CloseButton', 'JobsButton') {
+foreach ($name in 'Bubble', 'Character', 'ResultPanel', 'Message', 'Hint', 'Input', 'Result', 'RunButton', 'CopyButton', 'CloseButton', 'JobsButton',
+    'PromptPanel', 'PromptInput', 'PromptHint', 'TemplateButton') {
     $ui[$name] = $window.FindName($name)
 }
 $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'JobsWindow.xaml')))
@@ -845,6 +1127,16 @@ foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButt
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
+$templatesWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'TemplatesWindow.xaml')))
+$templatesWindow.Resources['PillButton'] = $window.Resources['PillButton']
+$templatesUi = @{}
+foreach ($name in 'List', 'AddButton', 'DeleteButton', 'Editor', 'NameBox', 'TextBox') { $templatesUi[$name] = $templatesWindow.FindName($name) }
+$templateMenu = New-Object Windows.Controls.ContextMenu
+$templateMenu.MaxWidth = 340
+$templateTimer = New-Object Windows.Threading.DispatcherTimer
+$templateTimer.Interval = [timespan]::FromMilliseconds(600)
+$templateTimer.add_Tick({ Complete-TemplateEdit })
+
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [timespan]::FromMilliseconds(300)
 $timer.add_Tick({ Update-Job })
@@ -853,6 +1145,7 @@ $menu = New-Object Windows.Forms.ContextMenuStrip
 $toggleItem = $menu.Items.Add('かくす')
 $toggleItem.add_Click({ if ($window.IsVisible) { $window.Hide() } else { Show-Bubble } })
 $menu.Items.Add('進捗を見る').add_Click({ Show-JobWindow $true })
+$menu.Items.Add('定型文を編集').add_Click({ Show-TemplateWindow })
 $characterMenu = $menu.Items.Add('キャラクター')
 $colorMenu = $menu.Items.Add('いろ')
 $characters = @(Get-Character)
@@ -862,7 +1155,7 @@ foreach ($entry in $characters) {
     $item.Tag = $entry.Id
     $item.add_Click({ Set-Character $this.Tag; Save-Character })
 }
-$menu.Items.Add('設定ファイルをひらく').add_Click({ Start-Process notepad.exe -ArgumentList "`"$ConfigPath`"" })
+$menu.Items.Add('設定ファイルをひらく').add_Click({ Open-Config })
 $autoStartItem = $menu.Items.Add('Windows と一緒に起動する')
 $autoStartItem.add_Click({ Switch-AutoStart })
 [void]$menu.Items.Add('-')
@@ -894,7 +1187,7 @@ $ui.JobsButton.add_Click({ Show-JobWindow $true })
 $jobsUi.List.add_SelectionChanged({ Show-SelectedJob })
 $jobsUi.StopButton.add_Click({ Stop-InquiryJob (Get-SelectedJob) 'cancel'; Update-JobView })
 $jobsUi.RetryButton.add_Click({
-    if (Submit-Number (Get-SelectedJob).Number) { $jobsUi.List.SelectedIndex = 0 } else { $ui.Bubble.Visibility = 'Visible' }
+    if (Submit-Number (Get-SelectedJob).Number (Get-SelectedJob).First) { $jobsUi.List.SelectedIndex = 0 } else { $ui.Bubble.Visibility = 'Visible' }
 })
 $jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Get-SelectedJob).Output.ToString().Trim() $jobsUi.CopyButton })
 $jobsUi.ClearButton.add_Click({ Clear-EndedJob })
@@ -906,9 +1199,8 @@ $jobsUi.FollowInput.add_TextChanged({
     if ($jobsUi.FollowInput.Text) { $jobsUi.FollowHint.Visibility = 'Collapsed' } else { $jobsUi.FollowHint.Visibility = 'Visible' }
 })
 $jobsUi.FollowInput.add_PreviewKeyDown({
-    if ($_.Key -ne 'Return' -or [Windows.Input.Keyboard]::Modifiers -ne 'None') { return }      # Shift+Enter は改行
-    $_.Handled = $true
-    if (-not $_.IsRepeat) { Send-FollowUp }
+    Update-ImeByKey $_
+    if (Test-SendKey $_) { $_.Handled = $true; if (-not $_.IsRepeat) { Send-FollowUp } }
 })
 $jobsWindow.add_Closing({ $_.Cancel = $true; $jobsWindow.Hide() })      # 閉じても処理は続く
 $ui.Input.add_TextChanged({
@@ -919,11 +1211,28 @@ $ui.Input.add_KeyDown({
     $_.Handled = $true
     if (-not $_.IsRepeat) { Invoke-RunButton }      # 押しっぱなしで何度も送らない
 })
+$ui.TemplateButton.add_Click({ Show-TemplateMenu })
+$templatesUi.List.add_SelectionChanged({ Show-SelectedTemplate })
+$templatesUi.AddButton.add_Click({ New-Template })
+$templatesUi.DeleteButton.add_Click({ Remove-Template })
+foreach ($box in $templatesUi.NameBox, $templatesUi.TextBox) {
+    $box.add_TextChanged({ Update-EditedTemplate })
+    $box.add_PreviewKeyDown({ Update-ImeByKey $_ })
+}
+$templatesWindow.add_Closing({ $_.Cancel = $true; Complete-TemplateEdit; $templatesWindow.Hide() })
+$ui.PromptInput.add_TextChanged({
+    if ($ui.PromptInput.Text) { $ui.PromptHint.Visibility = 'Collapsed' } else { $ui.PromptHint.Visibility = 'Visible' }
+})
+$ui.PromptInput.add_PreviewKeyDown({
+    Update-ImeByKey $_
+    if (Test-SendKey $_) { $_.Handled = $true; if (-not $_.IsRepeat) { Invoke-RunButton } }
+})
 $window.add_PreviewKeyDown({ if ($_.Key -eq 'Escape') { Hide-Bubble } })
 $window.add_Closing({ $_.Cancel = $true; $window.Hide() })     # Alt+F4 では終了せず、しまうだけ
-$window.add_Loaded({ Start-Motion 'Idle'; Show-Bubble })
+$window.add_Loaded({ Start-Motion 'Idle'; Show-Bubble; $jobsWindow.Icon = New-CharacterImage })
 
 Set-Character ''
+Read-Template
 
 # テストからドットソースされたときは、組み立てだけして起動しない
 if ($MyInvocation.InvocationName -eq '.') { return }
@@ -947,6 +1256,7 @@ try {
     $owner.Hide()
     $window.Owner = $owner
 
+    Move-OldData
     Restore-Position
     Restore-Character
     $window.Show()

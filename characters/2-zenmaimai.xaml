@@ -66,6 +66,7 @@
     <sys:String x:Key="Say.Queued">番号 {0}、待機列に追加！順番が来たら出動するよ！</sys:String>
     <sys:String x:Key="Say.Cancelled">緊急停止！番号 {1} の作業を中止したよ。</sys:String>
     <sys:String x:Key="Say.TimedOut">番号 {1}、{0}秒たっても終わらない…安全のため停止したよ。</sys:String>
+    <sys:String x:Key="Say.Saved">定型文、記憶装置に登録したよ！</sys:String>
     <sys:String x:Key="Say.CannotRun">起動できないよ〜。設定を点検してほしいな。</sys:String>
 
     <!-- 処理中だけ動くギミック -->

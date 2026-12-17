@@ -11,13 +11,22 @@ GitHub から ZIP でダウンロードした場合は、展開する前に ZIP 
 
 1. `Start-Mochimaru.cmd` をダブルクリックすると、画面右下にもちまるが出てきます。
 2. 吹き出しにお問い合わせ番号を入れて Enter（または「おねがい」）。全角で入力しても半角に直します。
-3. 入力欄はすぐ空くので、続けて次の番号を渡せます。進捗と結果は「進捗」ウィンドウに出ます。
+3. プロンプトも一緒に渡したいときは、下の欄に書きます（改行は Shift+Enter）。空なら番号だけを渡します。
+4. 入力欄はすぐ空くので、続けて次の番号を渡せます。進捗と結果は「進捗」ウィンドウに出ます。
 
 | 操作 | 動き |
 | --- | --- |
 | クリック | 吹き出しを開く / 閉じる（Esc でも閉じる） |
 | ドラッグ | 移動（位置は次回も覚えています） |
 | 右クリック、または通知領域アイコンの右クリック | メニュー（かくす・進捗を見る・キャラクター・いろ・設定・自動起動・おわる） |
+
+### 定型文
+
+プロンプトの欄の「定型文」を押すと、よく使う文章を選べます。選ぶと欄に入るので、必要なら書き足してから送ってください。
+
+- **追加**: 欄に書いた文章を「いまの文章を定型文に追加」で登録できます。
+- **編集・削除**: 「定型文を編集…」か、右クリックメニューの「定型文を編集」から行います。
+- 定型文は `%USERPROFILE%\.mochimaru\prompts.json` に保存します。アシスタントのフォルダーを入れ替えても残ります。別の PC で使うときは、このファイルをコピーしてください。表示位置とキャラクターの記録も同じフォルダーにあります。
 
 ### 進捗ウィンドウ
 
@@ -46,6 +55,10 @@ GitHub から ZIP でダウンロードした場合は、展開する前に ZIP 
 - `Palette.番号.表示名` という ResourceDictionary: メニューの「いろ」に並ぶ配色
 
 ## 自分のスクリプトにつなぐ（config.json）
+
+右クリックメニューの「設定ファイルをひらく」で編集します。初めて開くと、付属の `config.json` を `%USERPROFILE%\.mochimaru\config.json` に写し、以後はそちらだけを読みます。アシスタントのフォルダーを新しい版に入れ替えても、設定は残ります。自分用のファイルを消すと、付属の設定に戻ります。
+
+`scriptPath` を相対パスで書いたときは、どちらの場合もアシスタントのフォルダーが基準です。
 
 `scriptPath` と `parameterName` を書き換えます。保存すれば次の実行から反映されます。
 
@@ -81,27 +94,40 @@ pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Tools
 
 終わった番号に追加のプロンプトを送ったり、ターミナルで会話を引き継いだりできます。
 
-1. `config.json` に `followUpCommand` を書きます。`followUpArguments` には、いつも `copilot` に渡しているオプションも足してください。
+`copilot` を呼ぶ関数をプロファイルに作っておくと、最初の実行と再開で、同じオプションを使い回せます。
 
-   ```json
-   "followUpCommand": "copilot",
-   "followUpArguments": ["--resume={session}", "--prompt={prompt}", "--mode", "autopilot"],
-   "terminalArguments": ["--resume={session}"],
-   ```
+```powershell
+function ask {
+    param([string]$CaseNumber, [string]$Prompt, [string]$Resume, [Parameter(ValueFromRemainingArguments)]$Rest)
+    $options = @('--mode', 'autopilot')
+    if ($Resume) { $options += "--resume=$Resume" }
+    else {
+        if (-not $Prompt) { $Prompt = 'Hello' }
+        $Prompt = "$CaseNumber $Prompt"
+        # 会話の ID。もちまるから呼ばれたときだけ、実行ごとに違う値が入る
+        if ($env:MOCHIMARU_SESSION_ID) { $options += "--session-id=$env:MOCHIMARU_SESSION_ID" }
+    }
+    if ($Prompt) { $options += '--interactive', $Prompt }       # 再開だけのときは付けない
+    copilot @options @Rest
+}
+```
 
-2. 自分のスクリプトでは、`copilot` に渡すオプションに会話の ID を足します。ID は番号ごとに違い、環境変数 `MOCHIMARU_SESSION_ID` で届きます。
+```json
+"command": "ask",
+"parameterName": "CaseNumber",
+"promptParameterName": "Prompt",
+"followUpCommand": "ask",
+"followUpArguments": ["-Resume", "{session}", "-Prompt", "{prompt}"],
+"terminalArguments": ["-Resume", "{session}"],
+```
 
-   ```powershell
-   $extraArgs = @('--mode', 'autopilot')
-   if ($env:MOCHIMARU_SESSION_ID) { $extraArgs += "--session-id=$env:MOCHIMARU_SESSION_ID" }
-   copilot -p $prompt @extraArgs
-   ```
-
+関数を作らず `copilot` を直接呼ぶなら、`followUpCommand` を `"copilot"`、`followUpArguments` を `["--resume={session}", "--prompt={prompt}"]`、`terminalArguments` を `["--resume={session}"]` にします。
 設定すると、進捗ウィンドウに追加プロンプトの欄と「ターミナルでひらく」が出ます。どちらも、その番号の処理が終わってから使えます。
 
-- 追加のプロンプトは、`command` のスクリプトを通さず `followUpCommand` を直接呼びます。`{session}` は会話の ID、`{prompt}` は入力した文章に置き換わります。
+- `{session}` は会話の ID、`{prompt}` は入力した文章に置き換わります。
 - 実行する場所は、最初に `copilot` を呼んだときのフォルダーです。スクリプトの中で `cd` していても、番号ごとに覚えて同じ場所で続けます。覚えられるのは、`command` でプロファイルの関数を呼ぶ場合だけです。それ以外や、スクリプトが別の PowerShell を起動してから `cd` する場合は、ユーザーフォルダーなど別の場所になることがあります。
-- ターミナルで開いている間は、同じ番号に追加のプロンプトを送らないでください。会話が混ざるおそれがあります。
+- Windows Terminal が入っていれば、番号を名前にしたタブで開きます。入っていなければ、`powershellPath` の PowerShell を新しいウィンドウで開きます。
+- 追加のプロンプトを送る前に、その会話を開いているターミナルを閉じてください。開いたままだと、Copilot CLI が `SessionInUseError` で止めます。
 
 ### 設定の一覧
 
@@ -110,6 +136,7 @@ pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\Tools
 | `command` | 実行するコマンドの名前。空なら `scriptPath` を使う |
 | `scriptPath` | 実行するスクリプト。`\` は `\\` と書く。相対パスはこのフォルダーが基準 |
 | `parameterName` | 番号を渡すパラメーター名。空にすると 1 番目の引数として渡す |
+| `promptParameterName` | プロンプトを渡すパラメーター名。例: `"Prompt"`。空なら、プロンプトの欄を出さない |
 | `extraArguments` | 番号の後ろに付ける固定の引数。例: `["-Mode", "Detail"]` |
 | `inputPattern` | 受け付ける番号の形（正規表現）。例: 数字 8 桁なら `"^[0-9]{8}$"` |
 | `inputHint` | 入力欄に薄く出る例 |
