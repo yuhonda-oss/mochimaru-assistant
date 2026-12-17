@@ -37,6 +37,7 @@ $script:maxParallel = 0
 $script:calls = @{}       # 番号ごとの、受け付けた回数
 $script:working = $false
 $script:jobsOpened = $false
+$script:imeBefore = $null
 $script:character = $null
 $script:tray = $null
 
@@ -433,7 +434,7 @@ function Send-FollowUp {
     $timer.Start()
 }
 
-# 会話を新しいターミナルで引き継ぐ
+# 会話をターミナルで引き継ぐ
 function Open-Terminal {
     $job = Get-SelectedJob
     if (-not $job -or -not $job.Started -or (Test-ActiveJob $job)) { return }
@@ -448,8 +449,17 @@ function Open-Terminal {
         $arguments = '-NoExit -ExecutionPolicy {0} -Command {1}' -f $config.executionPolicy, (ConvertTo-QuotedArgument $command)
         if ($PSVersionTable.PSEdition -eq 'Core') { $env:PSModulePath = $null }     # Start-InquiryJob と同じ理由
         # Start-Process は [ ] を含むフォルダーを扱えないことがあるので使わない
-        $info = New-Object Diagnostics.ProcessStartInfo (Get-PowerShellPath $config), $arguments
-        $info.WorkingDirectory = Get-SessionFolder $job
+        $shell = Get-PowerShellPath $config
+        $folder = Get-SessionFolder $job
+        if (Get-Command -Name wt.exe -CommandType Application -ErrorAction SilentlyContinue) {
+            # Windows Terminal があれば使う。1 つのウィンドウにまとめ、番号を名前にしたタブで開く
+            $words = @('-w', 'mochimaru', 'new-tab', '--title', $job.Label, '--suppressApplicationTitle', '-d', $folder, $shell)
+            $arguments = (($words | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' ') + ' ' + $arguments
+            $arguments = $arguments.Replace(';', '\;')      # wt では ; が命令の区切りになる
+            $shell = 'wt.exe'
+        }
+        $info = New-Object Diagnostics.ProcessStartInfo $shell, $arguments
+        $info.WorkingDirectory = $folder
         $info.UseShellExecute = $true
         [void][Diagnostics.Process]::Start($info)
     }
@@ -608,6 +618,32 @@ function Show-JobWindow([bool]$Activate) {
     if ($Activate) {
         if ($jobsWindow.WindowState -eq 'Minimized') { $jobsWindow.WindowState = 'Normal' }
         [void]$jobsWindow.Activate()
+    }
+}
+
+# プロンプト欄の Enter は送信、Shift+Enter などは改行。変換を確定する Enter は ImeProcessed になるので当てはまらない
+function Test-SendKey([Windows.Input.KeyEventArgs]$KeyEvent) {
+    # 文字列の 'None' と比べると変換に失敗して常に不一致になるので、列挙値と比べる
+    $KeyEvent.Key -eq [Windows.Input.Key]::Return -and $KeyEvent.KeyboardDevice.Modifiers -eq [Windows.Input.ModifierKeys]::None
+}
+
+# Ctrl+Space で日本語入力を切り替える。IME の設定で割り当てていても WPF の入力欄では効かないことがあるため、
+# Ctrl を押したときから状態が変わっていなければ、こちらで切り替える
+function Update-ImeByKey([Windows.Input.KeyEventArgs]$KeyEvent) {
+    if ($KeyEvent.IsRepeat) { return }
+    if ($KeyEvent.Key -in [Windows.Input.Key]::LeftCtrl, [Windows.Input.Key]::RightCtrl) {
+        $script:imeBefore = [Windows.Input.InputMethod]::Current.ImeState
+    }
+    elseif ($KeyEvent.Key -eq [Windows.Input.Key]::Space -and $KeyEvent.KeyboardDevice.Modifiers -eq [Windows.Input.ModifierKeys]::Control) {
+        $KeyEvent.Handled = $true       # 空白が入力されないようにする
+        [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action] {
+            $ime = [Windows.Input.InputMethod]::Current
+            if ($ime.ImeState -eq $script:imeBefore) {
+                if ($ime.ImeState -eq [Windows.Input.InputMethodState]::On) { $ime.ImeState = [Windows.Input.InputMethodState]::Off }
+                else { $ime.ImeState = [Windows.Input.InputMethodState]::On }
+            }
+            $script:imeBefore = $ime.ImeState
+        })
     }
 }
 
@@ -935,9 +971,8 @@ $jobsUi.FollowInput.add_TextChanged({
     if ($jobsUi.FollowInput.Text) { $jobsUi.FollowHint.Visibility = 'Collapsed' } else { $jobsUi.FollowHint.Visibility = 'Visible' }
 })
 $jobsUi.FollowInput.add_PreviewKeyDown({
-    if ($_.Key -ne 'Return' -or [Windows.Input.Keyboard]::Modifiers -ne 'None') { return }      # Shift+Enter は改行
-    $_.Handled = $true
-    if (-not $_.IsRepeat) { Send-FollowUp }
+    Update-ImeByKey $_
+    if (Test-SendKey $_) { $_.Handled = $true; if (-not $_.IsRepeat) { Send-FollowUp } }
 })
 $jobsWindow.add_Closing({ $_.Cancel = $true; $jobsWindow.Hide() })      # 閉じても処理は続く
 $ui.Input.add_TextChanged({
@@ -952,13 +987,12 @@ $ui.PromptInput.add_TextChanged({
     if ($ui.PromptInput.Text) { $ui.PromptHint.Visibility = 'Collapsed' } else { $ui.PromptHint.Visibility = 'Visible' }
 })
 $ui.PromptInput.add_PreviewKeyDown({
-    if ($_.Key -ne 'Return' -or [Windows.Input.Keyboard]::Modifiers -ne 'None') { return }      # Shift+Enter は改行
-    $_.Handled = $true
-    if (-not $_.IsRepeat) { Invoke-RunButton }
+    Update-ImeByKey $_
+    if (Test-SendKey $_) { $_.Handled = $true; if (-not $_.IsRepeat) { Invoke-RunButton } }
 })
 $window.add_PreviewKeyDown({ if ($_.Key -eq 'Escape') { Hide-Bubble } })
 $window.add_Closing({ $_.Cancel = $true; $window.Hide() })     # Alt+F4 では終了せず、しまうだけ
-$window.add_Loaded({ Start-Motion 'Idle'; Show-Bubble })
+$window.add_Loaded({ Start-Motion 'Idle'; Show-Bubble; $jobsWindow.Icon = New-CharacterImage })
 
 Set-Character ''
 
