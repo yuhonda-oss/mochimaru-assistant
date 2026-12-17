@@ -4,33 +4,32 @@
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
         WindowStartupLocation="Manual" UseLayoutRounding="True"
-        FontFamily="BIZ UDPGothic, Yu Gothic UI, Meiryo" FontSize="14"
-        Foreground="#5B4336">
+        FontFamily="{DynamicResource UiFont}" FontSize="14"
+        Foreground="{DynamicResource Ink}">
   <Window.Resources>
-    <SolidColorBrush x:Key="Ink" Color="#5B4336"/>
-
+    <!-- 色と形（DynamicResource）は themes フォルダーから読み込む -->
     <Style x:Key="PillButton" TargetType="Button">
-      <Setter Property="Foreground" Value="#5B4336"/>
-      <Setter Property="Background" Value="#FFC9BD"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="Background" Value="{DynamicResource Accent}"/>
       <Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Padding" Value="14,7"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="11"
+            <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource Radius}"
                     BorderBrush="Transparent" BorderThickness="2" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Face" Property="Background" Value="#FFB5A6"/>
+                <Setter TargetName="Face" Property="Background" Value="{DynamicResource AccentHover}"/>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Face" Property="Background" Value="#F79F8F"/>
+                <Setter TargetName="Face" Property="Background" Value="{DynamicResource AccentPressed}"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#5B4336"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Ink}"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Face" Property="Opacity" Value="0.45"/>
@@ -84,8 +83,8 @@
 
     <!-- 吹き出し -->
     <Grid x:Name="Bubble" VerticalAlignment="Bottom" Margin="8,8,8,0" Visibility="Collapsed">
-      <Border Background="#FFFEFB" BorderBrush="{StaticResource Ink}" BorderThickness="2.5"
-              CornerRadius="20" Padding="16,12,16,14" Margin="0,0,0,15">
+      <Border Background="{DynamicResource Paper}" BorderBrush="{DynamicResource BubbleLine}" BorderThickness="{DynamicResource BubbleBorder}"
+              CornerRadius="{DynamicResource BubbleRadius}" Padding="16,12,16,14" Margin="{DynamicResource TailRoom}">
         <StackPanel>
           <DockPanel>
             <Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource PillButton}"
@@ -98,12 +97,12 @@
           <DockPanel Margin="0,10,0,0">
             <Button x:Name="RunButton" DockPanel.Dock="Right" Style="{StaticResource PillButton}"
                     Content="おねがい" Margin="8,0,0,0"/>
-            <Border Background="White" BorderBrush="#D9C3B5" BorderThickness="2" CornerRadius="11" Padding="8,6">
+            <Border Background="White" BorderBrush="{DynamicResource Line}" BorderThickness="{DynamicResource FieldBorder}" CornerRadius="{DynamicResource Radius}" Padding="8,6">
               <Grid>
-                <TextBlock x:Name="Hint" Foreground="#8A7568" Margin="3,0" VerticalAlignment="Center"
+                <TextBlock x:Name="Hint" Foreground="{DynamicResource Muted}" Margin="3,0" VerticalAlignment="Center"
                            IsHitTestVisible="False" TextTrimming="CharacterEllipsis"/>
                 <TextBox x:Name="Input" BorderThickness="0" Background="Transparent" FontSize="15"
-                         Foreground="{StaticResource Ink}" CaretBrush="{StaticResource Ink}"
+                         Foreground="{DynamicResource Ink}" CaretBrush="{DynamicResource Ink}"
                          VerticalContentAlignment="Center" MaxLength="200"
                          InputMethod.PreferredImeState="Off"
                          AutomationProperties.Name="お問い合わせ番号"/>
@@ -112,15 +111,15 @@
           </DockPanel>
 
           <DockPanel x:Name="PromptPanel" Margin="0,8,0,0" Visibility="Collapsed">
-            <Button x:Name="TemplateButton" DockPanel.Dock="Right" Style="{StaticResource PillButton}" Background="#F3E5D8"
+            <Button x:Name="TemplateButton" DockPanel.Dock="Right" Style="{StaticResource PillButton}" Background="{DynamicResource Sub}"
                     Content="定型文" Margin="8,0,0,0" VerticalAlignment="Top" ToolTip="定型文をえらぶ・追加する"/>
-            <Border Background="White" BorderBrush="#D9C3B5" BorderThickness="2" CornerRadius="11" Padding="8,6">
+            <Border Background="White" BorderBrush="{DynamicResource Line}" BorderThickness="{DynamicResource FieldBorder}" CornerRadius="{DynamicResource Radius}" Padding="8,6">
             <Grid>
-              <TextBlock x:Name="PromptHint" Foreground="#8A7568" Margin="3,0" VerticalAlignment="Center"
+              <TextBlock x:Name="PromptHint" Foreground="{DynamicResource Muted}" Margin="3,0" VerticalAlignment="Center"
                          IsHitTestVisible="False" TextTrimming="CharacterEllipsis"
                          Text="プロンプト（なくてもOK）"/>
               <TextBox x:Name="PromptInput" BorderThickness="0" Background="Transparent"
-                       Foreground="{StaticResource Ink}" CaretBrush="{StaticResource Ink}"
+                       Foreground="{DynamicResource Ink}" CaretBrush="{DynamicResource Ink}"
                        AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="90" MaxLength="8000"
                        VerticalScrollBarVisibility="Auto" ToolTip="Enter で送る / Shift+Enter で改行"
                        AutomationProperties.Name="プロンプト"/>
@@ -129,24 +128,24 @@
           </DockPanel>
 
           <StackPanel x:Name="ResultPanel" Visibility="Collapsed" Margin="0,10,0,0">
-            <Border Background="#FBF3EA" CornerRadius="10" Padding="8,6">
+            <Border Background="{DynamicResource Soft}" CornerRadius="{DynamicResource Radius}" Padding="8,6">
               <TextBox x:Name="Result" IsReadOnly="True" BorderThickness="0" Background="Transparent"
-                       Foreground="{StaticResource Ink}" TextWrapping="Wrap" MaxHeight="136" FontSize="13"
+                       Foreground="{DynamicResource Ink}" TextWrapping="Wrap" MaxHeight="136" FontSize="13"
                        FontFamily="Yu Gothic UI, Meiryo"
                        VerticalScrollBarVisibility="Auto" AutomationProperties.Name="実行結果"/>
             </Border>
-            <Button x:Name="CopyButton" Style="{StaticResource PillButton}" Background="#F3E5D8"
+            <Button x:Name="CopyButton" Style="{StaticResource PillButton}" Background="{DynamicResource Sub}"
                     HorizontalAlignment="Right" Padding="10,4" FontSize="12" Margin="0,6,0,0"
                     Content="結果をコピー"/>
           </StackPanel>
 
-          <Button x:Name="JobsButton" Style="{StaticResource PillButton}" Background="#F3E5D8" Visibility="Collapsed"
+          <Button x:Name="JobsButton" Style="{StaticResource PillButton}" Background="{DynamicResource Sub}" Visibility="Collapsed"
                   Padding="10,5" FontSize="12" Margin="0,10,0,0"/>
         </StackPanel>
       </Border>
-      <Path HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,82,0"
-            Data="M 0,0 C 4,8 4,12 2,17 C 12,14 18,8 22,0" Fill="#FFFEFB"
-            Stroke="{StaticResource Ink}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+      <Path HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,82,0" Visibility="{DynamicResource Tail}"
+            Data="M 0,0 C 4,8 4,12 2,17 C 12,14 18,8 22,0" Fill="{DynamicResource Paper}"
+            Stroke="{DynamicResource Ink}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
     </Grid>
 
     <!-- キャラクターの置き場所 -->

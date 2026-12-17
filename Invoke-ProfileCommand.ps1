@@ -17,14 +17,14 @@ foreach ($mochimaruProfile in $PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurren
 $mochimaruName, $mochimaruArguments = $mochimaruCall
 $mochimaruCommand = Get-Command -Name $mochimaruName -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $mochimaruCommand) {
-    "コマンド「$mochimaruName」が、PATH にもプロファイルにも見つからないよ。"
-    "PowerShell $($PSVersionTable.PSVersion.Major) の次のプロファイルを探したよ。"
+    "コマンド「$mochimaruName」が、PATH にもプロファイルにも見つかりません。"
+    "PowerShell $($PSVersionTable.PSVersion.Major) の次のプロファイルを探しました。"
     foreach ($mochimaruProfile in $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) {
         if (Test-Path -LiteralPath $mochimaruProfile) { "  あり: $mochimaruProfile" } else { "  なし: $mochimaruProfile" }
     }
-    if ($PSVersionTable.PSVersion.Major -ge 6) { 'Windows PowerShell 5.1 のプロファイルに登録したなら、config.json の powershellPath を "powershell.exe" にしてね。' }
-    else { 'PowerShell 7 のプロファイルに登録したなら、config.json の powershellPath を "pwsh.exe" にしてね。' }
-    'PATH に登録したばかりなら、アシスタントを起動し直してみてね。'
+    if ($PSVersionTable.PSVersion.Major -ge 6) { 'Windows PowerShell 5.1 のプロファイルに登録したなら、config.json の powershellPath を "powershell.exe" にしてください。' }
+    else { 'PowerShell 7 のプロファイルに登録したなら、config.json の powershellPath を "pwsh.exe" にしてください。' }
+    'PATH に登録したばかりなら、アシスタントを起動し直してください。'
     exit 1
 }
 
@@ -32,7 +32,7 @@ if (-not $mochimaruCommand) {
 $mochimaruPrompt = $env:MOCHIMARU_PROMPT
 if ($mochimaruPrompt) {
     if ([IO.Path]::GetExtension($mochimaruCommand.Source) -in '.cmd', '.bat' -and $mochimaruPrompt -match '[&|<>^%!"\r\n]') {
-        '.cmd / .bat のコマンドには、改行と & | < > ^ % ! " を含むプロンプトを渡せないよ。'
+        '.cmd / .bat のコマンドには、改行と & | < > ^ % ! " を含むプロンプトを渡せません。'
         exit 1
     }
     # 7.3 より前の PowerShell は、外部コマンドへ渡す " をそのままでは壊してしまう

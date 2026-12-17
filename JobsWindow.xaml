@@ -2,28 +2,28 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="進捗" Width="760" Height="500" MinWidth="560" MinHeight="320"
-        WindowStartupLocation="Manual" UseLayoutRounding="True" Background="#FFFEFB"
-        FontFamily="BIZ UDPGothic, Yu Gothic UI, Meiryo" FontSize="14" Foreground="#5B4336">
+        WindowStartupLocation="Manual" UseLayoutRounding="True" Background="{DynamicResource Paper}"
+        FontFamily="{DynamicResource UiFont}" FontSize="14" Foreground="{DynamicResource Ink}">
   <Window.Resources>
     <Style TargetType="ListBoxItem">
-      <Setter Property="Foreground" Value="#5B4336"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBoxItem">
-            <Border x:Name="Face" Background="Transparent" CornerRadius="10" Padding="8,8" Margin="0,0,0,4"
+            <Border x:Name="Face" Background="Transparent" CornerRadius="{DynamicResource Radius}" Padding="8,8" Margin="0,0,0,4"
                     BorderThickness="2" BorderBrush="Transparent">
               <ContentPresenter/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Face" Property="Background" Value="#FBF3EA"/>
+                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Soft}"/>
               </Trigger>
               <Trigger Property="IsSelected" Value="True">
-                <Setter TargetName="Face" Property="Background" Value="#FFE3DB"/>
+                <Setter TargetName="Face" Property="Background" Value="{DynamicResource Selected}"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#5B4336"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Ink}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -49,37 +49,37 @@
     <ListBox x:Name="List" Grid.Row="1" Grid.RowSpan="2" BorderThickness="0" Background="Transparent" Padding="0"
              HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              AutomationProperties.Name="処理の一覧"/>
-    <Button x:Name="ClearButton" Grid.Row="3" Style="{DynamicResource PillButton}" Background="#F3E5D8"
+    <Button x:Name="ClearButton" Grid.Row="3" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}"
             Padding="10,6" FontSize="12" Margin="0,10,0,0" Content="終わったものを片づける"/>
 
     <TextBlock x:Name="Title" Grid.Column="2" FontWeight="Bold" Margin="2,0,0,10"
                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-    <Border Grid.Column="2" Grid.Row="1" Background="#FBF3EA" CornerRadius="12" Padding="10,8">
-      <TextBox x:Name="Output" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="#5B4336"
+    <Border Grid.Column="2" Grid.Row="1" Background="{DynamicResource Soft}" CornerRadius="{DynamicResource Radius}" Padding="10,8">
+      <TextBox x:Name="Output" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Ink}"
                TextWrapping="Wrap" FontSize="13" FontFamily="Yu Gothic UI, Meiryo"
                VerticalScrollBarVisibility="Auto" AutomationProperties.Name="出力"/>
     </Border>
     <DockPanel x:Name="FollowPanel" Grid.Column="2" Grid.Row="2" Margin="0,10,0,0" Visibility="Collapsed">
       <Button x:Name="SendButton" DockPanel.Dock="Right" Style="{DynamicResource PillButton}" Margin="8,0,0,0"
               VerticalAlignment="Bottom" Content="送る"/>
-      <Border Background="White" BorderBrush="#D9C3B5" BorderThickness="2" CornerRadius="11" Padding="8,6">
+      <Border Background="White" BorderBrush="{DynamicResource Line}" BorderThickness="{DynamicResource FieldBorder}" CornerRadius="{DynamicResource Radius}" Padding="8,6">
         <Grid>
-          <TextBlock x:Name="FollowHint" Foreground="#8A7568" Margin="3,0" VerticalAlignment="Center"
+          <TextBlock x:Name="FollowHint" Foreground="{DynamicResource Muted}" Margin="3,0" VerticalAlignment="Center"
                      IsHitTestVisible="False" TextTrimming="CharacterEllipsis"
                      Text="追加のプロンプト（Enter で送る / Shift+Enter で改行）"/>
-          <TextBox x:Name="FollowInput" BorderThickness="0" Background="Transparent" Foreground="#5B4336"
-                   CaretBrush="#5B4336" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="90" MaxLength="8000"
+          <TextBox x:Name="FollowInput" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Ink}"
+                   CaretBrush="{DynamicResource Ink}" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="90" MaxLength="8000"
                    VerticalScrollBarVisibility="Auto" AutomationProperties.Name="追加のプロンプト"/>
         </Grid>
       </Border>
     </DockPanel>
     <StackPanel Grid.Column="2" Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
       <Button x:Name="StopButton" Style="{DynamicResource PillButton}" Padding="14,6" FontSize="12" Content="中止"/>
-      <Button x:Name="RetryButton" Style="{DynamicResource PillButton}" Background="#F3E5D8" Padding="14,6"
+      <Button x:Name="RetryButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
               FontSize="12" Margin="8,0,0,0" Content="もう一度"/>
-      <Button x:Name="CopyButton" Style="{DynamicResource PillButton}" Background="#F3E5D8" Padding="14,6"
+      <Button x:Name="CopyButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
               FontSize="12" Margin="8,0,0,0" Content="結果をコピー"/>
-      <Button x:Name="TerminalButton" Style="{DynamicResource PillButton}" Background="#F3E5D8" Padding="14,6"
+      <Button x:Name="TerminalButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
               FontSize="12" Margin="8,0,0,0" Visibility="Collapsed" Content="ターミナルでひらく"/>
     </StackPanel>
   </Grid>
