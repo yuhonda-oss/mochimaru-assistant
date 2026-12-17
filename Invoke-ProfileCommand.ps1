@@ -40,12 +40,12 @@ if ($mochimaruPrompt) {
     $mochimaruArguments = @($mochimaruArguments | ForEach-Object { if ("$_".Contains('{prompt}')) { "$_".Replace('{prompt}', $mochimaruPrompt) } else { $_ } })
 }
 
-# 会話の続きを同じ場所で動かせるよう、copilot（MOCHIMARU_WATCH の名前）が呼ばれたときのフォルダーを書き残す。
+# 会話の続きを同じ場所で動かせるよう、copilot など（MOCHIMARU_WATCH の名前。| 区切り）が呼ばれたときのフォルダーを書き残す。
 # 途中で中止されたり、スクリプトが元のフォルダーへ戻ったりしても正しい場所が残るよう、呼ばれた瞬間に書く
 if ($env:MOCHIMARU_WATCH -and $env:MOCHIMARU_FOLDER_FILE) {
     $ExecutionContext.InvokeCommand.PostCommandLookupAction = {
         param($mochimaruCalled)
-        if ([IO.Path]::GetFileNameWithoutExtension($mochimaruCalled) -eq $env:MOCHIMARU_WATCH) {
+        if ([IO.Path]::GetFileNameWithoutExtension($mochimaruCalled) -in $env:MOCHIMARU_WATCH.Split([char]'|')) {
             [IO.File]::WriteAllText($env:MOCHIMARU_FOLDER_FILE, $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath)
         }
     }

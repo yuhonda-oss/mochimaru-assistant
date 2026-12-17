@@ -111,6 +111,20 @@
             </Border>
           </DockPanel>
 
+          <Border x:Name="PromptPanel" Background="White" BorderBrush="#D9C3B5" BorderThickness="2" CornerRadius="11"
+                  Padding="8,6" Margin="0,8,0,0" Visibility="Collapsed">
+            <Grid>
+              <TextBlock x:Name="PromptHint" Foreground="#8A7568" Margin="3,0" VerticalAlignment="Center"
+                         IsHitTestVisible="False" TextTrimming="CharacterEllipsis"
+                         Text="プロンプト（なくてもOK）"/>
+              <TextBox x:Name="PromptInput" BorderThickness="0" Background="Transparent"
+                       Foreground="{StaticResource Ink}" CaretBrush="{StaticResource Ink}"
+                       AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="90" MaxLength="8000"
+                       VerticalScrollBarVisibility="Auto" ToolTip="Enter で送る / Shift+Enter で改行"
+                       AutomationProperties.Name="プロンプト"/>
+            </Grid>
+          </Border>
+
           <StackPanel x:Name="ResultPanel" Visibility="Collapsed" Margin="0,10,0,0">
             <Border Background="#FBF3EA" CornerRadius="10" Padding="8,6">
               <TextBox x:Name="Result" IsReadOnly="True" BorderThickness="0" Background="Transparent"
