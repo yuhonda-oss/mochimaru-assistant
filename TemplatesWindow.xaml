@@ -2,8 +2,8 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="定型文" Width="620" Height="400" MinWidth="480" MinHeight="300"
-        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" Background="#FFFEFB"
-        FontFamily="BIZ UDPGothic, Yu Gothic UI, Meiryo" FontSize="14" Foreground="#5B4336">
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" Background="{DynamicResource Paper}"
+        FontFamily="{DynamicResource UiFont}" FontSize="14" Foreground="{DynamicResource Ink}">
   <Grid Margin="14">
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width="200"/>
@@ -15,24 +15,24 @@
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
-    <ListBox x:Name="List" BorderBrush="#D9C3B5" Background="#FBF3EA" Foreground="#5B4336" Padding="4"
+    <ListBox x:Name="List" BorderBrush="{DynamicResource Line}" Background="{DynamicResource Soft}" Foreground="{DynamicResource Ink}" Padding="4"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="定型文の一覧"/>
     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,10,0,0">
       <Button x:Name="AddButton" Style="{DynamicResource PillButton}" Padding="16,6" FontSize="12" Content="追加"/>
-      <Button x:Name="DeleteButton" Style="{DynamicResource PillButton}" Background="#F3E5D8" Padding="16,6"
+      <Button x:Name="DeleteButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="16,6"
               FontSize="12" Margin="8,0,0,0" Content="削除"/>
     </StackPanel>
 
     <DockPanel x:Name="Editor" Grid.Column="2">
       <TextBlock DockPanel.Dock="Top" Text="名前（空なら、本文の1行目）" FontSize="12" Margin="2,0,0,4"/>
-      <TextBox x:Name="NameBox" DockPanel.Dock="Top" Padding="5" BorderBrush="#D9C3B5" Foreground="#5B4336" MaxLength="60"
+      <TextBox x:Name="NameBox" DockPanel.Dock="Top" Padding="5" BorderBrush="{DynamicResource Line}" Foreground="{DynamicResource Ink}" MaxLength="60"
                AutomationProperties.Name="定型文の名前"/>
       <TextBlock DockPanel.Dock="Top" Text="本文" FontSize="12" Margin="2,10,0,4"/>
-      <TextBox x:Name="TextBox" Padding="5" BorderBrush="#D9C3B5" Foreground="#5B4336" AcceptsReturn="True"
+      <TextBox x:Name="TextBox" Padding="5" BorderBrush="{DynamicResource Line}" Foreground="{DynamicResource Ink}" AcceptsReturn="True"
                TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MaxLength="8000"
                AutomationProperties.Name="定型文の本文"/>
     </DockPanel>
-    <TextBlock Grid.Column="2" Grid.Row="1" Text="書きかえると、自動で保存します。" FontSize="12" Foreground="#8A7568"
+    <TextBlock Grid.Column="2" Grid.Row="1" Text="書きかえると、自動で保存します。" FontSize="12" Foreground="{DynamicResource Muted}"
                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,10,0,0"/>
   </Grid>
 </Window>

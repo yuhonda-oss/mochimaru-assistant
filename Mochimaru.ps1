@@ -17,20 +17,56 @@ $RunName = 'MochimaruAssistant'
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'     # 7 から起動されても 5.1 を指す
 $AutoStartCommand = '"{0}" -NoProfile -STA -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File "{1}"' -f $PowerShellExe, (Join-Path $AppRoot 'Mochimaru.ps1')
 
-# {0} は番号。Failed は {0} が終了コード、TimedOut は {0} が秒数で、{1} が番号
-# 共通のセリフ。キャラクターの XAML に Say.名前 があれば、そちらを使う
-$DefaultPhrases = @{
-    Greeting  = 'お問い合わせ番号をおしえてね！'
-    Working   = '{0} を処理しているよ…'
-    Done      = '{0} の処理、できたよ！'
-    Empty     = '番号が空っぽだよ。入力してね。'
-    Invalid   = '番号の形がちがうみたい。もういちど見てみてね。'
-    Queued    = '{0} は順番待ちだよ。空いたら始めるね。'
-    Failed    = '{1} は、うまくいかなかったみたい…（終了コード {0}）'
-    Cancelled = '{1} の処理を中止したよ。'
-    TimedOut  = '{1} は{0}秒たっても終わらないから、中止したよ。'
-    Saved     = '定型文に追加したよ。'
-    CannotRun = '実行できなかったよ。設定をたしかめてほしいな…'
+# 画面に出す文言。左がキャラクター用の共通のセリフ、右が work モード用。
+# キャラクターの XAML に Say.名前 があれば、そちらを使う
+$Phrases = @{
+    # {0} は番号。Failed は {0} が終了コード、TimedOut は {0} が秒数で、{1} が番号
+    Greeting  = 'お問い合わせ番号をおしえてね！', 'お問い合わせ番号を入力してください。'
+    Working   = '{0} を処理しているよ…', '{0} を処理しています。'
+    Done      = '{0} の処理、できたよ！', '{0} の処理が完了しました。'
+    Empty     = '番号が空っぽだよ。入力してね。', '番号が入力されていません。'
+    Invalid   = '番号の形がちがうみたい。もういちど見てみてね。', '番号の形式が正しくありません。'
+    Queued    = '{0} は順番待ちだよ。空いたら始めるね。', '{0} は順番待ちです。空き次第、開始します。'
+    Failed    = '{1} は、うまくいかなかったみたい…（終了コード {0}）', '{1} の処理に失敗しました（終了コード {0}）。'
+    Cancelled = '{1} の処理を中止したよ。', '{1} の処理を中止しました。'
+    TimedOut  = '{1} は{0}秒たっても終わらないから、中止したよ。', '{1} は {0} 秒以内に終わらなかったため、中止しました。'
+    Saved     = '定型文に追加したよ。', '定型文に追加しました。'
+    CannotRun = '実行できなかったよ。設定をたしかめてほしいな…', '実行できませんでした。設定を確認してください。'
+
+    # エラーと確認。{0} と {1} はファイルの場所や詳細
+    OpenConfigFailed   = '設定ファイルをひらけなかったよ…', '設定ファイルを開けませんでした。'
+    NoConfig           = "config.json が見つからないよ。`n{0}", "config.json が見つかりません。`n{0}"
+    BadConfig          = "config.json の書き方がおかしいみたい。パスの \ は \\ と2つ書いてね。`n{0}`n{1}", "config.json の書式に誤りがあります。パスの \ は \\ と書いてください。`n{0}`n{1}"
+    NoTarget           = 'config.json の command と scriptPath が、どちらも空っぽだよ。', 'config.json の command と scriptPath が、どちらも空です。'
+    NoScript           = "スクリプトが見つからないよ。`n{0}", "スクリプトが見つかりません。`n{0}"
+    NoShell            = "{0} が見つからないよ。`nPowerShell 7 を入れるか、config.json の powershellPath を `"powershell.exe`" にしてね。", "{0} が見つかりません。`nPowerShell 7 をインストールするか、config.json の powershellPath を `"powershell.exe`" にしてください。"
+    BadCharacters      = 'この種類のコマンド（.cmd / .bat）には、& | < > ^ % ! " を渡せないよ。', 'この種類のコマンド（.cmd / .bat）には、& | < > ^ % ! " を渡せません。'
+    BadFileType        = "この種類のファイルは実行できないよ（.ps1 / .cmd / .bat / .exe だけ）。`n{0}", "この種類のファイルは実行できません（.ps1 / .cmd / .bat / .exe のみ）。`n{0}"
+    NoFolder           = "会話をしていたフォルダーが見つからないよ。`n{0}", "会話をしていたフォルダーが見つかりません。`n{0}"
+    NoFollowUp         = 'config.json の followUpCommand が空っぽだよ。', 'config.json の followUpCommand が空です。'
+    Truncated          = '…(長いので省略したよ)', '…(長いため省略しました)'
+    TemplateUnreadable = '定型文を読み込めなかったよ…', '定型文を読み込めませんでした。'
+    TemplateKept       = "元のファイルはここに残したよ。`n{0}", "元のファイルは次の場所に残してあります。`n{0}"
+    TemplateUnsaved    = '定型文を保存できなかったよ…', '定型文を保存できませんでした。'
+    AskDelete          = '「{0}」を削除する？', '「{0}」を削除しますか？'
+    AskStop            = '{0} 件がまだ終わっていないよ。中止しておわる？', '{0} 件が終わっていません。中止して終了しますか？'
+    AskExit            = '進捗ウィンドウの結果は消えるけど、おわる？', '進捗ウィンドウの結果は消えます。終了しますか？'
+    Crashed            = "エラーで止まっちゃった…`n`n{0}", "エラーが発生したため、終了します。`n`n{0}"
+
+    # ボタンや見出し
+    Tip           = 'クリック: 吹き出し / ドラッグ: 移動 / 右クリック: メニュー', 'クリック: 入力欄 / ドラッグ: 移動 / 右クリック: メニュー'
+    RunLabel      = 'おねがい', '実行'
+    PromptHint    = 'プロンプト（なくてもOK）', 'プロンプト（任意）'
+    SendLabel     = '送る', '送信'
+    ClearLabel    = '終わったものを片づける', '終了した処理を消去'
+    NoJob         = '番号を渡すと、ここに進捗が出るよ。', '番号を実行すると、ここに進捗が表示されます。'
+    DoneLabel     = 'できた', '完了'
+    EmptyTemplate = '（からっぽ）', '（空）'
+    Copied        = 'コピーしたよ！', 'コピーしました'
+    CopyFailed    = 'もういちど押してね', 'もう一度押してください'
+    HideLabel     = 'かくす', '隠す'
+    ShowLabel     = 'よぶ', '表示'
+    ExitLabel     = 'おわる', '終了'
 }
 $MaxOutputLength = 300000      # 1 件あたりの文字数
 
@@ -44,7 +80,8 @@ $script:jobsOpened = $false
 $script:imeBefore = $null
 $script:templates = New-Object Collections.Generic.List[hashtable]      # 定型文。Name と Text
 $script:loadingTemplate = $false
-$script:character = $null
+$script:character = $null     # いま出ているもの。work モードではアイコン（$workLook）
+$script:mascot = $null       # work モードをやめたときに戻すキャラクター
 $script:tray = $null
 
 # ---- 設定 ----
@@ -64,7 +101,7 @@ function Open-Config {
         Start-Process notepad.exe -ArgumentList "`"$UserConfigPath`""
     }
     catch {
-        Show-Message '設定ファイルをひらけなかったよ…' 'Sad' $_.Exception.Message
+        Show-Message (Get-Phrase 'OpenConfigFailed') 'Sad' $_.Exception.Message
         $ui.Bubble.Visibility = 'Visible'
     }
 }
@@ -89,14 +126,14 @@ function Get-AppConfig {
         terminalArguments = @('--resume={session}')
         outputEncoding  = ''
     }
-    if (-not (Test-Path -LiteralPath $configPath)) { throw "config.json が見つからないよ。`n$configPath" }
+    if (-not (Test-Path -LiteralPath $configPath)) { throw (Get-Phrase 'NoConfig' $configPath) }
     try { $json = [IO.File]::ReadAllText($configPath) | ConvertFrom-Json }
-    catch { throw "config.json の書き方がおかしいみたい。パスの \ は \\ と2つ書いてね。`n$configPath`n$($_.Exception.Message)" }
+    catch { throw (Get-Phrase 'BadConfig' $configPath $_.Exception.Message) }
     foreach ($property in $json.PSObject.Properties) {
         if ($null -ne $property.Value) { $config[$property.Name] = $property.Value }
     }
     if (-not [string]::IsNullOrWhiteSpace($config.command)) { return $config }      # command があれば scriptPath は使わない
-    if ([string]::IsNullOrWhiteSpace($config.scriptPath)) { throw 'config.json の command と scriptPath が、どちらも空っぽだよ。' }
+    if ([string]::IsNullOrWhiteSpace($config.scriptPath)) { throw (Get-Phrase 'NoTarget') }
     $path = [Environment]::ExpandEnvironmentVariables($config.scriptPath)
     $config.scriptPath = [IO.Path]::GetFullPath([IO.Path]::Combine($AppRoot, $path))
     $config
@@ -126,7 +163,7 @@ function ConvertTo-QuotedArgument([string]$Value) {
 function Resolve-Target([hashtable]$Config) {
     if ([string]::IsNullOrWhiteSpace($Config.command)) {
         if (-not (Test-Path -LiteralPath $Config.scriptPath -PathType Leaf)) {
-            throw "スクリプトが見つからないよ。`n$($Config.scriptPath)"
+            throw (Get-Phrase 'NoScript' $Config.scriptPath)
         }
         return $Config.scriptPath
     }
@@ -138,7 +175,7 @@ function Resolve-Target([hashtable]$Config) {
 function Get-PowerShellPath([hashtable]$Config) {
     $path = [Environment]::ExpandEnvironmentVariables($Config.powershellPath)
     if (-not (Get-Command -Name $path -CommandType Application -ErrorAction SilentlyContinue)) {
-        throw "$path が見つからないよ。`nPowerShell 7 を入れるか、config.json の powershellPath を `"powershell.exe`" にしてね。"
+        throw (Get-Phrase 'NoShell' $path)
     }
     $path
 }
@@ -163,7 +200,7 @@ function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number,
     if ($extension -in '.exe', '.com') { return @{ FileName = $Target; Arguments = $line } }
     if ($extension -in '.cmd', '.bat') {
         # cmd.exe では記号が命令として働くことがあるので、含まれていたら実行しない
-        if ("$values" -match '[&|<>^%!"\r\n]') { throw 'この種類のコマンド（.cmd / .bat）には、& | < > ^ % ! " を渡せないよ。' }
+        if ("$values" -match '[&|<>^%!"\r\n]') { throw (Get-Phrase 'BadCharacters') }
         return @{
             FileName  = Join-Path $env:SystemRoot 'System32\cmd.exe'
             Arguments = '/d /s /c ""{0}" {1}"' -f $Target, $line
@@ -177,7 +214,7 @@ function Get-LaunchCommand([hashtable]$Config, [string]$Target, [string]$Number,
             Arguments = (($options | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' ') + ' ' + $line
         }
     }
-    throw "この種類のファイルは実行できないよ（.ps1 / .cmd / .bat / .exe だけ）。`n$Target"
+    throw (Get-Phrase 'BadFileType' $Target)
 }
 
 # このコマンドが呼ばれたときのフォルダーを覚える。最初の実行にも使う関数は、cd する前に呼ばれるので見張らない
@@ -232,7 +269,7 @@ function New-InquiryJob([hashtable]$Config, [string]$Number, [string]$Prompt) {
 # 会話を続けるフォルダー。わからなければユーザーフォルダー
 function Get-SessionFolder([hashtable]$Job) {
     if (-not $Job.Home) { return $env:USERPROFILE }
-    if (-not (Test-Path -LiteralPath $Job.Home -PathType Container)) { throw "会話をしていたフォルダーが見つからないよ。`n$($Job.Home)" }
+    if (-not (Test-Path -LiteralPath $Job.Home -PathType Container)) { throw (Get-Phrase 'NoFolder' $Job.Home) }
     $Job.Home
 }
 
@@ -314,7 +351,7 @@ function Read-JobOutput([hashtable]$Job) {
     $Job.Tail = $cut.Value
     if ($cut.Success) { $text = $text.Substring(0, $cut.Index) }
     if ($Job.Output.Length -eq 0) { $text = $text.TrimStart() }
-    if ($Job.Output.Length + $text.Length -ge $Job.Limit) { $text += "`r`n…(長いので省略したよ)" }
+    if ($Job.Output.Length + $text.Length -ge $Job.Limit) { $text += "`r`n" + (Get-Phrase 'Truncated') }
     Add-JobText $Job $text
 }
 
@@ -447,7 +484,7 @@ function Send-FollowUp {
     if (-not $prompt -or -not $job -or -not $job.Started -or (Test-ActiveJob $job)) { return }
     try {
         $config = Get-AppConfig
-        if ([string]::IsNullOrWhiteSpace($config.followUpCommand)) { throw 'config.json の followUpCommand が空っぽだよ。' }
+        if ([string]::IsNullOrWhiteSpace($config.followUpCommand)) { throw (Get-Phrase 'NoFollowUp') }
         $script:maxParallel = [int]$config.maxParallel
         Set-FollowUp $job $config $prompt
     }
@@ -519,7 +556,7 @@ function Read-Template {
         # 壊れたファイルを上書きで失わないよう、別名で残す
         $script:templates.Clear()
         try { Copy-Item -LiteralPath $TemplatesPath -Destination "$TemplatesPath.broken" -Force } catch { }
-        Show-Message '定型文を読み込めなかったよ…' 'Sad' "元のファイルはここに残したよ。`n$TemplatesPath.broken"
+        Show-Message (Get-Phrase 'TemplateUnreadable') 'Sad' (Get-Phrase 'TemplateKept' "$TemplatesPath.broken")
     }
 }
 
@@ -533,7 +570,7 @@ function Save-Template {
         Move-Item -LiteralPath "$TemplatesPath.new" -Destination $TemplatesPath -Force
     }
     catch {
-        Show-Message '定型文を保存できなかったよ…' 'Sad' $_.Exception.Message
+        Show-Message (Get-Phrase 'TemplateUnsaved') 'Sad' $_.Exception.Message
         $ui.Bubble.Visibility = 'Visible'
     }
 }
@@ -541,7 +578,7 @@ function Save-Template {
 function Get-TemplateTitle([hashtable]$Template) {
     $title = $Template.Name.Trim()
     if (-not $title) { $title = $Template.Text.Trim().Split([char[]]"`r`n")[0] }
-    if (-not $title) { $title = '（からっぽ）' }
+    if (-not $title) { $title = Get-Phrase 'EmptyTemplate' }
     if ($title.Length -gt 30) { $title = $title.Substring(0, 30) + '…' }
     $title
 }
@@ -664,7 +701,7 @@ function Remove-Template {
     $item = $templatesUi.List.SelectedItem
     if (-not $item) { return }
     if ($item.Tag.Text.Trim()) {
-        $answer = [Windows.MessageBox]::Show($templatesWindow, "「$(Get-TemplateTitle $item.Tag)」を削除する？", '定型文', 'YesNo', 'Question', 'No')
+        $answer = [Windows.MessageBox]::Show($templatesWindow, (Get-Phrase 'AskDelete' (Get-TemplateTitle $item.Tag)), '定型文', 'YesNo', 'Question', 'No')
         if ($answer -ne 'Yes') { return }
     }
     $index = $templatesUi.List.SelectedIndex
@@ -682,10 +719,11 @@ function Update-FollowUpPanel([hashtable]$Config) {
     $jobsUi.TerminalButton.Visibility = $visibility
 }
 
+# done の表示は Get-Phrase で決める
 $StateLooks = @{
     wait    = @{ Text = '順番待ち'; Color = '#C9B8AA' }
     run     = @{ Text = '実行中'; Color = '#F0A63A' }
-    done    = @{ Text = 'できた'; Color = '#5FA85B' }
+    done    = @{ Text = ''; Color = '#5FA85B' }
     fail    = @{ Text = '失敗'; Color = '#D9534F' }
     cancel  = @{ Text = '中止'; Color = '#8A7568' }
     timeout = @{ Text = '時間切れ'; Color = '#D9534F' }
@@ -736,7 +774,7 @@ function Add-JobText([hashtable]$Job, [string]$Text) {
 }
 
 function Get-JobStateText([hashtable]$Job) {
-    $text = $StateLooks[$Job.State].Text
+    if ($Job.State -eq 'done') { $text = Get-Phrase 'DoneLabel' } else { $text = $StateLooks[$Job.State].Text }
     if ($Job.State -eq 'fail' -and $Job.Process) { $text += "（終了コード $($Job.Process.ExitCode)）" }
     if ($Job.Process) {
         $elapsed = $Job.Clock.Elapsed
@@ -766,7 +804,7 @@ function Update-JobView {
     $jobsUi.ClearButton.IsEnabled = $ended -gt 0
 
     $selected = Get-SelectedJob
-    if ($selected) { $title = "$($selected.Label)  $($selected.Row.Look)" } else { $title = '番号を渡すと、ここに進捗が出るよ。' }
+    if ($selected) { $title = "$($selected.Label)  $($selected.Row.Look)" } else { $title = Get-Phrase 'NoJob' }
     if ($jobsUi.Title.Text -ne $title) { $jobsUi.Title.Text = $title }
     $active = $null -ne $selected -and (Test-ActiveJob $selected)
     $jobsUi.StopButton.IsEnabled = $active
@@ -850,9 +888,9 @@ function Update-ImeByKey([Windows.Input.KeyEventArgs]$KeyEvent) {
 function Copy-ToClipboard([string]$Text, $Button) {
     try {
         [Windows.Clipboard]::SetDataObject($Text, $true)
-        $Button.Content = 'コピーしたよ！'
+        $Button.Content = Get-Phrase 'Copied'
     }
-    catch { $Button.Content = 'もういちど押してね' }
+    catch { $Button.Content = Get-Phrase 'CopyFailed' }
 }
 
 # ---- 見た目 ----
@@ -870,9 +908,12 @@ function Show-Message([string]$Text, [string]$Face, [string]$Detail) {
     }
 }
 
+function Test-WorkMode { $null -ne $script:character -and $script:character.Id -eq $workLook.Id }
+
 function Get-Phrase([string]$Name, $Value, [string]$Number) {
-    $phrase = $script:character.Art.Resources["Say.$Name"]
-    if (-not $phrase) { $phrase = $DefaultPhrases[$Name] }
+    $phrase = $null
+    if ($script:character) { $phrase = $script:character.Art.Resources["Say.$Name"] }
+    if (-not $phrase) { $phrase = $Phrases[$Name][[int](Test-WorkMode)] }
     [string]::Format($phrase, [string]$Value, $Number)
 }
 
@@ -884,7 +925,8 @@ function Switch-WorkMotion([bool]$On) {
     if ($On) { $motion.Begin($art, $true) } else { $motion.Remove($art) }
 }
 
-function Start-Motion([string]$Name) { $window.Resources[$Name].Begin($window, $true) }
+# 体の動き。work モードでは動かさない
+function Start-Motion([string]$Name) { if (-not (Test-WorkMode)) { $window.Resources[$Name].Begin($window, $true) } }
 
 function Set-InputFocus {
     [void]$window.Activate()
@@ -913,9 +955,10 @@ function Hide-Bubble {
     $ui.PromptInput.Clear()
 }
 
-# characters フォルダーの *.xaml を 1 体ずつ読み込む。Tag が表示名
+# フォルダーの *.xaml を 1 体ずつ読み込む。ファイルの場所を渡せば、その 1 体だけ。Tag が表示名
 function Get-Character {
-    foreach ($file in Get-ChildItem -LiteralPath (Join-Path $AppRoot 'characters') -Filter *.xaml | Sort-Object Name) {
+    param([string]$Path)
+    foreach ($file in Get-ChildItem -LiteralPath (Join-Path $AppRoot $Path) -Filter *.xaml | Sort-Object Name) {
         try { $art = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText($file.FullName)) }
         catch { throw "キャラクターを読み込めないよ: $($file.Name)`n$($_.Exception.Message)" }
         foreach ($part in $CharacterParts) {
@@ -941,14 +984,16 @@ function Set-Color([string]$Name) {
     if ($window.IsLoaded) {
         $window.UpdateLayout()
         $jobsWindow.Icon = New-CharacterImage
+        $templatesWindow.Icon = $jobsWindow.Icon
     }
     if ($script:tray) { Update-TrayIcon }
 }
 
 function Set-Character([string]$Id, [string]$Color) {
-    $next = $characters | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
+    $next = @($characters) + $workLook | Where-Object { $_.Id -eq $Id } | Select-Object -First 1
     if (-not $next) { $next = $characters[0] }
-    $window.Resources['Idle'].Remove($window)
+    $wasWork = Test-WorkMode
+    foreach ($name in 'Idle', 'Work') { $window.Resources[$name].Remove($window) }
     $greeted = $true
     if ($script:character) {
         $greeted = $ui.Message.Text -eq (Get-Phrase 'Greeting')
@@ -966,7 +1011,11 @@ function Set-Character([string]$Id, [string]$Color) {
     $script:character = $next
     $ui.Character.Children.Clear()
     [void]$ui.Character.Children.Add($next.Art)
+    $ui.Character.Width = $next.Art.Width
+    $ui.Character.Height = $next.Art.Height
     $window.Title = $next.Name
+    if (Test-WorkMode) { Set-Theme 'work' } else { Set-Theme 'mascot'; $script:mascot = $next }
+    $workItem.Checked = Test-WorkMode
     foreach ($item in $characterMenu.DropDownItems) { $item.Checked = $item.Tag -eq $next.Id }
     $colorMenu.DropDownItems.Clear()
     foreach ($palette in $next.Palettes) {
@@ -974,19 +1023,42 @@ function Set-Character([string]$Id, [string]$Color) {
     }
     $colorMenu.Visible = $next.Palettes.Count -gt 0
     if (-not $Color) { $Color = $next.Color }
-    if ($greeted) { $ui.Message.Text = Get-Phrase 'Greeting' }
+    # 言葉づかいが変わるときは、前の文を残さない
+    if ($wasWork -ne (Test-WorkMode)) { Show-Message (Get-Phrase 'Greeting') 'Normal' '' }
+    elseif ($greeted) { $ui.Message.Text = Get-Phrase 'Greeting' }
     if ($window.IsLoaded) {
         $window.UpdateLayout()
+        Move-InsideScreen $ui.Bubble.IsVisible
         Start-Motion 'Idle'
     }
-    if ($script:working) { Switch-WorkMotion $true }
+    if ($script:working) { Start-Motion 'Work'; Switch-WorkMotion $true }
     Set-Color $Color
+}
+
+# 3 つのウィンドウの色・形・ラベルをそろえる
+function Set-Theme([string]$Name) {
+    foreach ($target in $window, $jobsWindow, $templatesWindow) {
+        $target.Resources.MergedDictionaries.Clear()
+        $target.Resources.MergedDictionaries.Add($themes[$Name])
+    }
+    $ui.Character.ToolTip = Get-Phrase 'Tip'
+    $ui.RunButton.Content = Get-Phrase 'RunLabel'
+    $ui.PromptHint.Text = Get-Phrase 'PromptHint'
+    $jobsUi.SendButton.Content = Get-Phrase 'SendLabel'
+    $jobsUi.ClearButton.Content = Get-Phrase 'ClearLabel'
+    $exitItem.Text = Get-Phrase 'ExitLabel'
+    Update-JobView
+}
+
+function Switch-WorkMode {
+    if (Test-WorkMode) { Set-Character $script:mascot.Id $script:mascot.Color } else { Set-Character $workLook.Id }
+    Save-Character
 }
 
 function Save-Character {
     try {
         [void](New-Item -ItemType Directory -Force (Split-Path -Parent $CharacterPath))
-        [IO.File]::WriteAllLines($CharacterPath, [string[]]@($script:character.Id, $script:character.Color))
+        [IO.File]::WriteAllLines($CharacterPath, [string[]]@($script:mascot.Id, $script:mascot.Color, $(if (Test-WorkMode) { 'work' })))
     }
     catch { }       # 覚えられなくても困らない
 }
@@ -995,6 +1067,7 @@ function Restore-Character {
     $saved = @()
     try { if (Test-Path -LiteralPath $CharacterPath) { $saved = [IO.File]::ReadAllLines($CharacterPath) } } catch { }
     Set-Character $saved[0] $saved[1]
+    if ($saved[2] -eq 'work') { Set-Character $workLook.Id }
 }
 
 function Update-TrayIcon {
@@ -1007,14 +1080,14 @@ function Move-InsideScreen([bool]$WholeWindow) {
     $source = [Windows.PresentationSource]::FromVisual($window)
     if ($null -eq $source) { return }
     $center = $source.CompositionTarget.TransformToDevice.Transform(
-        (New-Object Windows.Point ($window.Left + $window.Width - 95), ($window.Top + $window.Height - 88)))
+        (New-Object Windows.Point ($window.Left + $window.Width - 10 - $ui.Character.Width / 2), ($window.Top + $window.Height - 6 - $ui.Character.Height / 2)))
     $area = [Windows.Forms.Screen]::FromPoint((New-Object Drawing.Point ([int]$center.X), ([int]$center.Y))).WorkingArea
     $fromDevice = $source.CompositionTarget.TransformFromDevice
     $min = $fromDevice.Transform((New-Object Windows.Point $area.Left, $area.Top))
     $max = $fromDevice.Transform((New-Object Windows.Point $area.Right, $area.Bottom))
     if (-not $WholeWindow) {
-        $min.X -= $window.Width - 180
-        $min.Y -= $window.Height - 180
+        $min.X -= $window.Width - $ui.Character.Width - 10
+        $min.Y -= $window.Height - $ui.Character.Height - 16
     }
     $window.Left = [Math]::Max($min.X, [Math]::Min($window.Left, $max.X - $window.Width))
     $window.Top = [Math]::Max($min.Y, [Math]::Min($window.Top, $max.Y - $window.Height))
@@ -1097,7 +1170,7 @@ function New-CharacterIcon([Windows.Media.Imaging.BitmapSource]$Bitmap) {
 function Exit-Assistant {
     $active = @($script:jobs | Where-Object { Test-ActiveJob $_ }).Count
     if ($script:jobs.Count) {
-        if ($active) { $question = "$active 件がまだ終わっていないよ。中止しておわる？" } else { $question = '進捗ウィンドウの結果は消えるけど、おわる？' }
+        if ($active) { $question = Get-Phrase 'AskStop' $active } else { $question = Get-Phrase 'AskExit' }
         $answer = [Windows.MessageBox]::Show($question, $script:character.Name, 'YesNo', 'Question', 'No')
         if ($answer -ne 'Yes') { return }
         $timer.Stop()
@@ -1137,6 +1210,9 @@ $templateTimer = New-Object Windows.Threading.DispatcherTimer
 $templateTimer.Interval = [timespan]::FromMilliseconds(600)
 $templateTimer.add_Tick({ Complete-TemplateEdit })
 
+$themes = @{}
+foreach ($name in 'mascot', 'work') { $themes[$name] = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot "themes\$name.xaml"))) }
+
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [timespan]::FromMilliseconds(300)
 $timer.add_Tick({ Update-Job })
@@ -1148,20 +1224,24 @@ $menu.Items.Add('進捗を見る').add_Click({ Show-JobWindow $true })
 $menu.Items.Add('定型文を編集').add_Click({ Show-TemplateWindow })
 $characterMenu = $menu.Items.Add('キャラクター')
 $colorMenu = $menu.Items.Add('いろ')
-$characters = @(Get-Character)
+$characters = @(Get-Character 'characters')
 if ($characters.Count -eq 0) { throw 'characters フォルダーにキャラクターがいないよ。' }
+$workLook = Get-Character 'themes\work-icon.xaml'
 foreach ($entry in $characters) {
     $item = $characterMenu.DropDownItems.Add($entry.Name)
     $item.Tag = $entry.Id
     $item.add_Click({ Set-Character $this.Tag; Save-Character })
 }
+$workItem = $menu.Items.Add('work モード')
+$workItem.add_Click({ Switch-WorkMode })
 $menu.Items.Add('設定ファイルをひらく').add_Click({ Open-Config })
 $autoStartItem = $menu.Items.Add('Windows と一緒に起動する')
 $autoStartItem.add_Click({ Switch-AutoStart })
 [void]$menu.Items.Add('-')
-$menu.Items.Add('おわる').add_Click({ Exit-Assistant })
+$exitItem = $menu.Items.Add('おわる')
+$exitItem.add_Click({ Exit-Assistant })
 $menu.add_Opening({
-    if ($window.IsVisible) { $toggleItem.Text = 'かくす' } else { $toggleItem.Text = 'よぶ' }
+    if ($window.IsVisible) { $toggleItem.Text = Get-Phrase 'HideLabel' } else { $toggleItem.Text = Get-Phrase 'ShowLabel' }
     $autoStartItem.Checked = Test-AutoStart
 })
 
@@ -1271,7 +1351,7 @@ try {
 }
 catch {
     # コンソールを隠して動かすので、起動時の失敗はダイアログで知らせる
-    [void][Windows.MessageBox]::Show("エラーで止まっちゃった…`n`n$($_.Exception.Message)", 'もちまる', 'OK', 'Error')
+    [void][Windows.MessageBox]::Show((Get-Phrase 'Crashed' $_.Exception.Message), 'もちまる', 'OK', 'Error')
     exit 1
 }
 finally {
