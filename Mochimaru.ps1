@@ -44,6 +44,17 @@ $Phrases = @{
     BadFileType        = "この種類のファイルは実行できないよ（.ps1 / .cmd / .bat / .exe だけ）。`n{0}", "この種類のファイルは実行できません（.ps1 / .cmd / .bat / .exe のみ）。`n{0}"
     NoFolder           = "会話をしていたフォルダーが見つからないよ。`n{0}", "会話をしていたフォルダーが見つかりません。`n{0}"
     NoFollowUp         = 'config.json の followUpCommand が空っぽだよ。', 'config.json の followUpCommand が空です。'
+    BadNumber          = '「{0}」には、0 以上の整数を入れてね。', '「{0}」には、0 以上の整数を入力してください。'
+    BadPattern         = "「番号の形」の正規表現がおかしいみたい。`n{0}", "「番号の形」の正規表現に誤りがあります。`n{0}"
+    BadEncoding        = '「結果の文字コード」の {0} は使えないよ。', '「結果の文字コード」の {0} は使用できません。'
+    NeedCommand        = '「コマンド・関数」に名前を入れてね。', '「コマンド・関数」を入力してください。'
+    NeedScript         = '「スクリプト」の場所を入れてね。', '「スクリプト」の場所を入力してください。'
+    SettingsSaved      = '保存したよ。次の実行から使うね。', '保存しました。次の実行から反映されます。'
+    SettingsUnsaved    = "保存できなかったよ…`n{0}", "保存できませんでした。`n{0}"
+    SettingsLocked     = "{0}`n「ファイルを直接ひらく」で直してから、この画面を開き直してね。", "{0}`n「ファイルを直接ひらく」で修正してから、この画面を開き直してください。"
+    WarnSession        = '注意: 会話を続ける引数に {{session}} がないので、どの会話の続きかが伝わらないよ。', '注意: 会話を続ける引数に {{session}} がないため、どの会話の続きかが伝わりません。'
+    WarnPrompt         = '注意: 追加のプロンプトの引数に {{prompt}} がないので、入力した文章が渡らないよ。', '注意: 追加のプロンプトの引数に {{prompt}} がないため、入力した文章が渡りません。'
+    AskDiscard         = '設定の変更を、保存せずに捨てる？', '設定の変更を保存せずに破棄しますか？'
     Truncated          = '…(長いので省略したよ)', '…(長いため省略しました)'
     TemplateUnreadable = '定型文を読み込めなかったよ…', '定型文を読み込めませんでした。'
     TemplateKept       = "元のファイルはここに残したよ。`n{0}", "元のファイルは次の場所に残してあります。`n{0}"
@@ -80,6 +91,7 @@ $script:jobsOpened = $false
 $script:imeBefore = $null
 $script:templates = New-Object Collections.Generic.List[hashtable]      # 定型文。Name と Text
 $script:loadingTemplate = $false
+$script:settingsLoaded = $null      # 設定画面を開いたときの、各欄の文字。$null なら編集できない
 $script:character = $null     # いま出ているもの。work モードではアイコン（$workLook）
 $script:mascot = $null       # work モードをやめたときに戻すキャラクター
 $script:tray = $null
@@ -106,8 +118,8 @@ function Open-Config {
     }
 }
 
-# 実行のたびに読み直すので、config.json を編集しても再起動は不要
-function Get-AppConfig {
+# config.json を、書かれたままの値で読む。書かれていない項目は初期値になる
+function Read-Config {
     $configPath = Get-ConfigPath
     $config = @{
         command         = ''
@@ -132,12 +144,199 @@ function Get-AppConfig {
     foreach ($property in $json.PSObject.Properties) {
         if ($null -ne $property.Value) { $config[$property.Name] = $property.Value }
     }
+    $config
+}
+
+# 実行のたびに読み直すので、config.json を編集しても再起動は不要
+function Get-AppConfig {
+    $config = Read-Config
     if (-not [string]::IsNullOrWhiteSpace($config.command)) { return $config }      # command があれば scriptPath は使わない
     if ([string]::IsNullOrWhiteSpace($config.scriptPath)) { throw (Get-Phrase 'NoTarget') }
     $path = [Environment]::ExpandEnvironmentVariables($config.scriptPath)
     $config.scriptPath = [IO.Path]::GetFullPath([IO.Path]::Combine($AppRoot, $path))
     $config
 }
+
+# ---- 設定画面 ----
+
+# 画面で編集する項目。この順に書き出す。欄の名前も同じ
+$SettingKinds = [ordered]@{
+    command = 'text'; scriptPath = 'text'; parameterName = 'text'; promptParameterName = 'text'; extraArguments = 'list'
+    inputPattern = 'text'; inputHint = 'text'; powershellPath = 'text'; executionPolicy = 'choice'
+    timeoutSeconds = 'number'; maxParallel = 'number'; outputEncoding = 'text'
+    followUpCommand = 'text'; followUpArguments = 'list'; terminalArguments = 'list'
+}
+
+function Get-SettingText([string]$Name) {
+    if ($SettingKinds[$Name] -eq 'choice') { [string]$settingsUi[$Name].SelectedItem } else { $settingsUi[$Name].Text }
+}
+
+# 1 行に 1 つずつ書かれた引数。空の行は数えない
+function Get-SettingList([string]$Name) {
+    @((Get-SettingText $Name) -split '\r?\n' | Where-Object { $_.Trim() })
+}
+
+function Get-SettingsState {
+    $state = @{ UseCommand = [string]$settingsUi.UseCommand.IsChecked }
+    foreach ($name in $SettingKinds.Keys) { $state[$name] = Get-SettingText $name }
+    $state
+}
+
+function Test-SettingsChanged {
+    if ($null -eq $script:settingsLoaded -or -not $settingsWindow.IsVisible) { return $false }
+    $now = Get-SettingsState
+    @($now.Keys | Where-Object { $now[$_] -cne $script:settingsLoaded[$_] }).Count -gt 0
+}
+
+function Import-Settings {
+    $script:settingsLoaded = $null
+    try { $config = Read-Config }
+    catch {
+        $settingsUi.Fields.IsEnabled = $false
+        $settingsUi.SaveButton.IsEnabled = $false
+        $settingsUi.Preview.Text = ''
+        $settingsUi.Status.Text = Get-Phrase 'SettingsLocked' $_.Exception.Message
+        return
+    }
+    foreach ($name in $SettingKinds.Keys) {
+        $box = $settingsUi[$name]
+        switch ($SettingKinds[$name]) {
+            'choice' {
+                if (-not $box.Items.Contains([string]$config[$name])) { [void]$box.Items.Add([string]$config[$name]) }
+                $box.SelectedItem = [string]$config[$name]
+            }
+            'list' { $box.Text = @($config[$name]) -join "`r`n" }
+            default { $box.Text = [string]$config[$name] }
+        }
+    }
+    $useCommand = -not [string]::IsNullOrWhiteSpace($config.command)
+    $settingsUi.UseCommand.IsChecked = $useCommand
+    $settingsUi.UseScript.IsChecked = -not $useCommand
+    $settingsUi.Fields.IsEnabled = $true
+    $settingsUi.Status.Text = ''
+    $script:settingsLoaded = Get-SettingsState
+    Update-SettingsView
+}
+
+# どう実行されるかの見本と、保存ボタンの状態
+function Update-SettingsView {
+    if ($null -eq $script:settingsLoaded) { return }
+    $show = { param($Words) ($Words | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' ' }
+    if ($settingsUi.UseCommand.IsChecked) { $target = Get-SettingText 'command' } else { $target = Get-SettingText 'scriptPath' }
+    $words = @($target.Trim())
+    $name = (Get-SettingText 'parameterName').Trim().TrimStart('-')
+    if ($name) { $words += "-$name" }
+    $words += '12345678'
+    $name = (Get-SettingText 'promptParameterName').Trim().TrimStart('-')
+    if ($name) { $words += "-$name", '<プロンプト>' }
+    $lines = @('最初の実行　　: ' + (& $show ($words + @(Get-SettingList 'extraArguments'))))
+    $command = (Get-SettingText 'followUpCommand').Trim()
+    if ($command) {
+        foreach ($entry in @('追加プロンプト', 'followUpArguments'), @('ターミナル　　', 'terminalArguments')) {
+            $words = @($command) + @(Get-SettingList $entry[1] | ForEach-Object { $_.Replace('{session}', '<会話ID>').Replace('{prompt}', '<プロンプト>') })
+            $lines += "$($entry[0]): " + (& $show $words)
+        }
+    }
+    $settingsUi.Preview.Text = $lines -join "`n"
+    $settingsUi.SaveButton.IsEnabled = Test-SettingsChanged
+}
+
+# 入力の誤りがあれば throw する。戻り値は、保存できるが知らせたいこと
+function Test-Settings {
+    $useCommand = $settingsUi.UseCommand.IsChecked
+    if ($useCommand -and -not (Get-SettingText 'command').Trim()) { throw (Get-Phrase 'NeedCommand') }
+    if (-not $useCommand -and -not (Get-SettingText 'scriptPath').Trim()) { throw (Get-Phrase 'NeedScript') }
+    foreach ($entry in @('maxParallel', '同時に動かす数'), @('timeoutSeconds', '打ち切るまでの秒数')) {
+        $number = 0
+        if (-not [int]::TryParse((ConvertTo-InquiryNumber (Get-SettingText $entry[0])), [ref]$number) -or $number -lt 0) { throw (Get-Phrase 'BadNumber' $entry[1]) }
+    }
+    try { [void](New-Object regex (Get-SettingText 'inputPattern')) }
+    catch { throw (Get-Phrase 'BadPattern' $_.Exception.GetBaseException().Message) }
+    $encoding = (Get-SettingText 'outputEncoding').Trim()
+    if ($encoding) { try { [void][Text.Encoding]::GetEncoding($encoding) } catch { throw (Get-Phrase 'BadEncoding' $encoding) } }
+
+    try { [void](Get-PowerShellPath @{ powershellPath = (Get-SettingText 'powershellPath').Trim() }) } catch { $_.Exception.Message }
+    if (-not $useCommand) {
+        $path = [IO.Path]::Combine($AppRoot, [Environment]::ExpandEnvironmentVariables((Get-SettingText 'scriptPath').Trim()))
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Get-Phrase 'NoScript' $path }
+    }
+    if ((Get-SettingText 'followUpCommand').Trim()) {
+        $followUp = Get-SettingText 'followUpArguments'
+        if (-not $followUp.Contains('{session}') -or -not (Get-SettingText 'terminalArguments').Contains('{session}')) { Get-Phrase 'WarnSession' }
+        if (-not $followUp.Contains('{prompt}')) { Get-Phrase 'WarnPrompt' }
+    }
+}
+
+# ConvertTo-Json は 5.1 だと ' や < を \u0027 のように書き、字下げも深いので、手でも直しやすい形に自分で組み立てる
+function ConvertTo-SettingJson($Value) {
+    if ($Value -is [string]) {
+        $text = [regex]::Replace($Value.Replace('\', '\\').Replace('"', '\"'), '[\x00-\x1f]', { param($Match) '\u{0:x4}' -f [int][char]$Match.Value })
+        return '"' + $text + '"'
+    }
+    if ($Value -is [array]) { return '[' + (($Value | ForEach-Object { ConvertTo-SettingJson $_ }) -join ', ') + ']' }
+    ConvertTo-Json -InputObject $Value -Compress -Depth 20
+}
+
+function Save-Settings {
+    try {
+        $warnings = @(Test-Settings)
+        # 変えていない項目と、この画面にない項目は、ファイルの値をそのまま残す
+        $config = Read-Config
+        $now = Get-SettingsState
+        foreach ($name in $SettingKinds.Keys) {
+            if ($now[$name] -ceq $script:settingsLoaded[$name]) { continue }
+            switch ($SettingKinds[$name]) {
+                'list' { $config[$name] = @(Get-SettingList $name) }
+                'number' { $config[$name] = [int](ConvertTo-InquiryNumber $now[$name]) }
+                'choice' { $config[$name] = $now[$name] }
+                default { $config[$name] = $now[$name].Trim() }
+            }
+        }
+        if (-not $settingsUi.UseCommand.IsChecked) { $config.command = '' }
+        $names = @($SettingKinds.Keys) + @($config.Keys | Where-Object { -not $SettingKinds.Contains($_) } | Sort-Object)
+        $lines = foreach ($name in $names) {
+            $value = $config[$name]
+            if ($SettingKinds[$name] -eq 'list') { $value = @($value) }
+            '  {0}: {1}' -f (ConvertTo-SettingJson $name), (ConvertTo-SettingJson $value)
+        }
+        [void](New-Item -ItemType Directory -Force $DataFolder)
+        # 書いている途中で止まっても元のファイルが残るよう、別名で書いてから入れ替える
+        [IO.File]::WriteAllText("$UserConfigPath.new", "{`r`n" + ($lines -join ",`r`n") + "`r`n}`r`n")
+        Move-Item -LiteralPath "$UserConfigPath.new" -Destination $UserConfigPath -Force
+    }
+    catch {
+        $settingsUi.Status.Text = Get-Phrase 'SettingsUnsaved' $_.Exception.Message
+        return
+    }
+    Import-Settings
+    $settingsUi.Status.Text = (@(Get-Phrase 'SettingsSaved') + $warnings) -join "`n"
+    $script:maxParallel = [int]$config.maxParallel
+    Update-PromptPanel
+    Update-FollowUpPanel $config
+}
+
+# 保存していない変更を捨ててよければ $true
+function Confirm-DiscardSettings {
+    if (-not (Test-SettingsChanged)) { return $true }
+    [Windows.MessageBox]::Show($settingsWindow, (Get-Phrase 'AskDiscard'), '設定', 'YesNo', 'Question', 'No') -eq 'Yes'
+}
+
+function Show-SettingsWindow {
+    # 開いている間は、書きかけを消さないように読み直さない
+    if (-not $settingsWindow.IsVisible) { Import-Settings; $settingsWindow.Icon = New-CharacterImage }
+    $settingsWindow.Show()
+    Update-SettingsView
+    if ($settingsWindow.WindowState -eq 'Minimized') { $settingsWindow.WindowState = 'Normal' }
+    [void]$settingsWindow.Activate()
+}
+
+function Select-Script {
+    $dialog = New-Object Microsoft.Win32.OpenFileDialog
+    $dialog.Filter = 'スクリプトとプログラム|*.ps1;*.cmd;*.bat;*.exe|すべてのファイル|*.*'
+    if ($dialog.ShowDialog($settingsWindow)) { $settingsUi.scriptPath.Text = $dialog.FileName }
+}
+
+# ---- 番号 ----
 
 # 全角で入力されても受け付けられるよう半角へそろえる
 function ConvertTo-InquiryNumber([string]$Text) {
@@ -934,7 +1133,8 @@ function Set-InputFocus {
         [Action] { [void]$ui.Input.Focus(); $ui.Input.SelectAll() })
 }
 
-function Show-Bubble {
+# 番号の例とプロンプト欄の有無を、設定に合わせる
+function Update-PromptPanel {
     $ui.PromptPanel.Visibility = 'Collapsed'
     try {
         $config = Get-AppConfig
@@ -942,6 +1142,10 @@ function Show-Bubble {
         if (-not [string]::IsNullOrWhiteSpace($config.promptParameterName)) { $ui.PromptPanel.Visibility = 'Visible' }
     }
     catch { $ui.Hint.Text = '' }   # 詳細は実行時に伝える
+}
+
+function Show-Bubble {
+    Update-PromptPanel
     $window.Show()
     $ui.Bubble.Visibility = 'Visible'
     Move-InsideScreen $true
@@ -985,6 +1189,7 @@ function Set-Color([string]$Name) {
         $window.UpdateLayout()
         $jobsWindow.Icon = New-CharacterImage
         $templatesWindow.Icon = $jobsWindow.Icon
+        $settingsWindow.Icon = $jobsWindow.Icon
     }
     if ($script:tray) { Update-TrayIcon }
 }
@@ -1035,9 +1240,9 @@ function Set-Character([string]$Id, [string]$Color) {
     Set-Color $Color
 }
 
-# 3 つのウィンドウの色・形・ラベルをそろえる
+# すべてのウィンドウの色・形・ラベルをそろえる
 function Set-Theme([string]$Name) {
-    foreach ($target in $window, $jobsWindow, $templatesWindow) {
+    foreach ($target in $window, $jobsWindow, $templatesWindow, $settingsWindow) {
         $target.Resources.MergedDictionaries.Clear()
         $target.Resources.MergedDictionaries.Add($themes[$Name])
     }
@@ -1168,6 +1373,7 @@ function New-CharacterIcon([Windows.Media.Imaging.BitmapSource]$Bitmap) {
 }
 
 function Exit-Assistant {
+    if (-not (Confirm-DiscardSettings)) { return }
     $active = @($script:jobs | Where-Object { Test-ActiveJob $_ }).Count
     if ($script:jobs.Count) {
         if ($active) { $question = Get-Phrase 'AskStop' $active } else { $question = Get-Phrase 'AskExit' }
@@ -1210,6 +1416,15 @@ $templateTimer = New-Object Windows.Threading.DispatcherTimer
 $templateTimer.Interval = [timespan]::FromMilliseconds(600)
 $templateTimer.add_Tick({ Complete-TemplateEdit })
 
+$settingsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'SettingsWindow.xaml')))
+$settingsWindow.Resources['PillButton'] = $window.Resources['PillButton']
+$settingsUi = @{}
+foreach ($name in @($SettingKinds.Keys) + 'Fields', 'UseCommand', 'UseScript', 'BrowseButton', 'Preview', 'Status', 'SaveButton', 'FileButton') {
+    $settingsUi[$name] = $settingsWindow.FindName($name)
+}
+foreach ($name in 'pwsh.exe', 'powershell.exe') { [void]$settingsUi.powershellPath.Items.Add($name) }
+foreach ($name in 'RemoteSigned', 'AllSigned', 'Unrestricted', 'Bypass') { [void]$settingsUi.executionPolicy.Items.Add($name) }
+
 $themes = @{}
 foreach ($name in 'mascot', 'work') { $themes[$name] = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot "themes\$name.xaml"))) }
 
@@ -1234,7 +1449,7 @@ foreach ($entry in $characters) {
 }
 $workItem = $menu.Items.Add('work モード')
 $workItem.add_Click({ Switch-WorkMode })
-$menu.Items.Add('設定ファイルをひらく').add_Click({ Open-Config })
+$menu.Items.Add('設定').add_Click({ Show-SettingsWindow })
 $autoStartItem = $menu.Items.Add('Windows と一緒に起動する')
 $autoStartItem.add_Click({ Switch-AutoStart })
 [void]$menu.Items.Add('-')
@@ -1300,6 +1515,17 @@ foreach ($box in $templatesUi.NameBox, $templatesUi.TextBox) {
     $box.add_PreviewKeyDown({ Update-ImeByKey $_ })
 }
 $templatesWindow.add_Closing({ $_.Cancel = $true; Complete-TemplateEdit; $templatesWindow.Hide() })
+# 欄のどれかが変わったら見本を作り直す。選択欄の Text が決まったあとになるよう、少し遅らせる
+$settingsChanged = { [void]$settingsWindow.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action] { Update-SettingsView }) }
+$settingsWindow.AddHandler([Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, [Windows.Controls.TextChangedEventHandler]$settingsChanged)
+$settingsWindow.AddHandler([Windows.Controls.Primitives.Selector]::SelectionChangedEvent, [Windows.Controls.SelectionChangedEventHandler]$settingsChanged)
+$settingsUi.UseCommand.add_Click($settingsChanged)
+$settingsUi.UseScript.add_Click($settingsChanged)
+$settingsUi.BrowseButton.add_Click({ Select-Script })
+$settingsUi.SaveButton.add_Click({ Save-Settings })
+$settingsUi.FileButton.add_Click({ if (Confirm-DiscardSettings) { $settingsWindow.Hide(); Open-Config } })
+$settingsWindow.add_PreviewKeyDown({ Update-ImeByKey $_ })
+$settingsWindow.add_Closing({ $_.Cancel = $true; if (Confirm-DiscardSettings) { $settingsWindow.Hide() } })
 $ui.PromptInput.add_TextChanged({
     if ($ui.PromptInput.Text) { $ui.PromptHint.Visibility = 'Collapsed' } else { $ui.PromptHint.Visibility = 'Visible' }
 })
