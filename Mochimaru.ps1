@@ -94,6 +94,8 @@ $script:imeBefore = $null
 $script:outputView = $null      # 進捗ウィンドウの出力欄の、色分けの途中経過
 $script:templates = New-Object Collections.Generic.List[hashtable]      # 定型文。Name と Text
 $script:loadingTemplate = $false
+$script:templateTarget = $null      # 定型文を入れる欄
+$script:focusAfterMenu = $null      # 定型文のメニューが閉じたら、フォーカスを移す欄
 $script:settingsLoaded = $null      # 設定画面を開いたときの、各欄の文字。$null なら編集できない
 $script:character = $null     # いま出ているもの。work モードではアイコン（$workLook）
 $script:mascot = $null       # work モードをやめたときに戻すキャラクター
@@ -805,7 +807,9 @@ function Add-MenuEntry($Menu, [string]$Text, $Tag, [scriptblock]$Action) {
     $item
 }
 
-function Show-TemplateMenu {
+# 定型文のメニュー。$Box は選んだ文章を入れる欄（吹き出しのプロンプト欄か、進捗ウィンドウの追加プロンプト欄）
+function Show-TemplateMenu([Windows.Controls.TextBox]$Box, [Windows.Controls.Button]$Button) {
+    $script:templateTarget = $Box
     $templateMenu.Items.Clear()
     foreach ($template in $script:templates) {
         if (-not $template.Text.Trim()) { continue }
@@ -814,28 +818,38 @@ function Show-TemplateMenu {
     }
     if ($templateMenu.Items.Count) { [void]$templateMenu.Items.Add((New-Object Windows.Controls.Separator)) }
     $item = Add-MenuEntry $templateMenu 'いまの文章を定型文に追加' $null { Add-CurrentPrompt }
-    $item.IsEnabled = [bool]$ui.PromptInput.Text.Trim()
+    $item.IsEnabled = [bool]$Box.Text.Trim()
     [void](Add-MenuEntry $templateMenu '定型文を編集…' $null {
         # メニューが閉じるときに元の窓へフォーカスを戻すので、閉じきってから開く
         [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action] { Show-TemplateWindow })
     })
-    $templateMenu.PlacementTarget = $ui.TemplateButton
+    $templateMenu.PlacementTarget = $Button
     $templateMenu.Placement = 'Bottom'
     $templateMenu.IsOpen = $true
 }
 
 # 選んだ定型文を欄に入れる。書き足せるよう、すぐには送らない
 function Use-Template([hashtable]$Template) {
-    $ui.PromptInput.Text = $Template.Text
+    $box = $script:templateTarget
+    $box.Text = $Template.Text
+    $box.CaretIndex = $box.Text.Length
+    # メニューは閉じるときにフォーカスをボタンへ戻すので、閉じきってから移す（Complete-TemplateMenu）
+    # 吹き出しで番号がまだなら、先に番号を入れてもらう
+    if ($box -eq $ui.PromptInput -and -not $ui.Input.Text.Trim()) { $script:focusAfterMenu = $ui.Input } else { $script:focusAfterMenu = $box }
+}
+
+# 遅らせて動く [Action] の中からは関数の変数が見えないので、$script: の変数で渡す
+function Complete-TemplateMenu {
+    if (-not $script:focusAfterMenu) { return }
     [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Input, [Action] {
-        # 番号がまだなら、先に番号を入れてもらう
-        if ($ui.Input.Text.Trim()) { [void]$ui.PromptInput.Focus() } else { [void]$ui.Input.Focus() }
-        $ui.PromptInput.CaretIndex = $ui.PromptInput.Text.Length
+        $target = $script:focusAfterMenu
+        $script:focusAfterMenu = $null
+        if ($target) { [void]$target.Focus() }
     })
 }
 
 function Add-CurrentPrompt {
-    $script:templates.Add(@{ Name = ''; Text = $ui.PromptInput.Text.Trim() })
+    $script:templates.Add(@{ Name = ''; Text = $script:templateTarget.Text.Trim() })
     Save-Template
     Update-TemplateList ($script:templates.Count - 1)
     Show-Message (Get-Phrase 'Saved') 'Happy' ''
@@ -1566,7 +1580,7 @@ $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Pa
 $jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $jobsUi = @{}
 foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton',
-    'TerminalButton', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
+    'TerminalButton', 'FollowTemplateButton', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
@@ -1576,6 +1590,7 @@ $templatesUi = @{}
 foreach ($name in 'List', 'AddButton', 'DeleteButton', 'Editor', 'NameBox', 'TextBox') { $templatesUi[$name] = $templatesWindow.FindName($name) }
 $templateMenu = New-Object Windows.Controls.ContextMenu
 $templateMenu.MaxWidth = 340
+$templateMenu.add_Closed({ Complete-TemplateMenu })
 $templateTimer = New-Object Windows.Threading.DispatcherTimer
 $templateTimer.Interval = [timespan]::FromMilliseconds(600)
 $templateTimer.add_Tick({ Complete-TemplateEdit })
@@ -1671,7 +1686,8 @@ $ui.Input.add_KeyDown({
     $_.Handled = $true
     if (-not $_.IsRepeat) { Invoke-RunButton }      # 押しっぱなしで何度も送らない
 })
-$ui.TemplateButton.add_Click({ Show-TemplateMenu })
+$ui.TemplateButton.add_Click({ Show-TemplateMenu $ui.PromptInput $ui.TemplateButton })
+$jobsUi.FollowTemplateButton.add_Click({ Show-TemplateMenu $jobsUi.FollowInput $jobsUi.FollowTemplateButton })
 $templatesUi.List.add_SelectionChanged({ Show-SelectedTemplate })
 $templatesUi.AddButton.add_Click({ New-Template })
 $templatesUi.DeleteButton.add_Click({ Remove-Template })
