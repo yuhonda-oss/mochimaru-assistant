@@ -59,6 +59,7 @@ $Phrases = @{
     NoToolOutput       = '（出力なし）', '（出力なし）'
     FinalAnswer        = '最終回答', '最終回答'
     TaskNotDone        = '完了できなかったよ', '完了できませんでした'
+    Launching          = '{0} を起動しているよ…', '{0} を起動しています…'
     CodeBlock          = '出力 {0} 行', '出力 {0} 行'
     OutputCut          = '…（前のほうは省略したよ。全部ほしいときは「結果をコピー」を使ってね）', '…（前の部分は省略しています。全文は「結果をコピー」で取得できます）'
     Truncated          = '…(長いので省略したよ)', '…(長いため省略しました)'
@@ -370,6 +371,13 @@ function ConvertTo-QuotedArgument([string]$Value) {
     '"' + $escaped + '"'
 }
 
+# 「起動しています」に出す名前。コマンドならその名前、スクリプトならファイル名
+function Get-CommandLabel([string]$Command, [string]$ScriptPath) {
+    if (-not [string]::IsNullOrWhiteSpace($Command)) { return $Command.Trim() }
+    if ($ScriptPath) { return [IO.Path]::GetFileName($ScriptPath) }
+    ''
+}
+
 # 実行するファイルの場所を決める。command は PATH から探し、無ければプロファイルの関数やエイリアスとみなす
 function Resolve-Target([hashtable]$Config) {
     if ([string]::IsNullOrWhiteSpace($Config.command)) {
@@ -475,6 +483,9 @@ function New-InquiryJob([hashtable]$Config, [string]$Number, [string]$Prompt) {
         LastTool = ''       # 最後に実行を始めたツールの toolCallId
         TaskSummary = ''    # 作業完了のツールに渡された最終回答
         LastFinal = ''      # 最後に表示した最終回答（同じものを 2 回出さない）
+        Launcher = $false  # Write-Host の行をまとめている途中
+        LastChar = ''       # 最後に受け取った文字（Write-Host の行を新しい行から始めるため）
+        Command  = (Get-CommandLabel $Config.command $Config.scriptPath)       # 「起動しています」に出す名前
         Tail     = ''       # 途中で切れた色指定（次の出力とつなげる）
         Clock    = New-Object Diagnostics.Stopwatch
         Quiet    = New-Object Diagnostics.Stopwatch     # 終了してから出力が途絶えている時間
@@ -502,6 +513,8 @@ function Set-FollowUp([hashtable]$Job, [hashtable]$Config, [string]$Prompt) {
     }
     $Job.Folder = $folder
     $Job.Encoding = New-Object Text.UTF8Encoding $false
+    $Job.Command = Get-CommandLabel $Config.followUpCommand ''
+    $Job.Launcher = $false
     $Job.Timeout = [int]$Config.timeoutSeconds
     $Job.Prompt = $Prompt
     $Job.Process = $null
@@ -544,6 +557,7 @@ function Start-InquiryJob([hashtable]$Job) {
         @{ Reader = $reader; Buffer = $buffer; Task = $reader.ReadAsync($buffer, 0, $buffer.Length); Closed = $false }
     })
     $Job.Started = $true
+    Add-JobText $Job "● $(Get-Phrase 'Launching' $Job.Command)`n"      # 処理が始まったことを、すぐに出す
     $Job.Clock.Start()
     $Job.State = 'run'
 }
@@ -583,6 +597,7 @@ function Read-JobOutput([hashtable]$Job) {
 # 回答の始まりと終わりの目印。色の指定と同じ形なので、「結果をコピー」では取り除かれる
 $AnswerStart = "$([char]27)[2001m"
 $AnswerEnd = "$([char]27)[2002m"
+$LauncherMark = "$([char]27)[2004m"     # Write-Host の行の先頭（Invoke-ProfileCommand.ps1 が付ける）
 $FinalStart = "$([char]27)[2003m"       # 最終回答（Autopilot の作業完了）の始まり。終わりは $AnswerEnd
 $CopilotEventTypes = 'assistant.message_delta', 'assistant.message', 'user.message', 'tool.execution_start', 'tool.execution_complete',
     'session.info', 'session.warning', 'session.error', 'session.task_complete', 'result'
@@ -590,6 +605,12 @@ $CopilotEventTypes = 'assistant.message_delta', 'assistant.message', 'user.messa
 function ConvertFrom-CopilotOutput([hashtable]$Job, [string]$Text, [bool]$Final) {
     $all = $Job.JsonRest + $Text
     $Job.JsonRest = ''
+    # Write-Host の行は、前の出力が改行で終わっていなくても、新しい行から始まったものとして扱う
+    if ($all) {
+        $all = [regex]::Replace($all, "(?<=[^\n])$([regex]::Escape($LauncherMark))", "`n$LauncherMark")
+        if ($all.StartsWith($LauncherMark) -and $Job.LastChar -and $Job.LastChar -ne "`n") { $all = "`n" + $all }
+        $Job.LastChar = $all[$all.Length - 1]
+    }
     $out = New-Object Text.StringBuilder
     $start = 0
     while (($end = $all.IndexOf("`n", $start)) -ge 0) {
@@ -600,10 +621,24 @@ function ConvertFrom-CopilotOutput([hashtable]$Job, [string]$Text, [bool]$Final)
     # JSON の行は、行がそろってから読む。それ以外は、途中まででも出す
     if (-not $Final -and $rest.TrimStart().StartsWith('{')) { $Job.JsonRest = $rest }
     else { [void]$out.Append((Format-CopilotLine $Job $rest)) }
+    if ($Final -and $Job.Launcher) {        # 最後まで Write-Host の行だったら、まとめを閉じる
+        $Job.Launcher = $false
+        if ($out.Length -and $out[$out.Length - 1] -ne "`n") { [void]$out.Append("`n") }
+        [void]$out.Append('```' + "`n")
+    }
     $out.ToString()
 }
 
 function Format-CopilotLine([hashtable]$Job, [string]$Line) {
+    # Write-Host の行（コマンド自身の案内）は、続いているあいだ 1 つのコードブロックにまとめる（回答の外なので、たたまれる）
+    $fence = '```'
+    if ($Line.StartsWith($LauncherMark)) {
+        $text = $Line.Substring($LauncherMark.Length)
+        if ($Job.Launcher) { return $text }
+        $Job.Launcher = $true
+        return "$fence`n$text"
+    }
+    if ($Job.Launcher -and $Line) { $Job.Launcher = $false; return "$fence`n" + (Format-CopilotLine $Job $Line) }
     $match = [regex]::Match($Line, '^\s*\{"type":"([^"]+)"')
     if (-not $match.Success) { return $Line }
     if ($match.Groups[1].Value -notin $CopilotEventTypes) { return '' }     # 内部の細かいイベントは出さない
@@ -735,7 +770,7 @@ function Complete-Job([hashtable]$Job) {
     # 最後まで完成しなかった制御は捨てて文字は出し、途中まで届いた JSON の行も読む
     $rest = [regex]::Replace($Job.Tail, '\x1b\S?', '')
     $Job.Tail = ''
-    if ($rest -or $Job.JsonRest) { Add-JobText $Job (ConvertFrom-CopilotOutput $Job $rest $true) }
+    if ($rest -or $Job.JsonRest -or $Job.Launcher) { Add-JobText $Job (ConvertFrom-CopilotOutput $Job $rest $true) }      # Write-Host の行で終わっていたら、まとめを閉じる
     $Job.EndedAt = $Job.Clock.Elapsed
     try {
         if ([IO.File]::Exists($Job.HomeFile)) {

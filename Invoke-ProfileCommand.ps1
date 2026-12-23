@@ -51,6 +51,30 @@ if ($env:MOCHIMARU_WATCH -and $env:MOCHIMARU_FOLDER_FILE) {
     }
 }
 
+# Write-Host の行に目印を付けて出す。もちまるは、コマンド自身の案内（ランチャーの出力）として、たたんで表示する。
+# 目印は色の指定と同じ形なので、「結果をコピー」では取り除かれる
+function global:Write-Host {
+    param(
+        [Parameter(Position = 0, ValueFromPipeline = $true, ValueFromRemainingArguments = $true)] $Object,
+        [switch] $NoNewline,
+        $Separator = ' ',
+        $ForegroundColor,
+        $BackgroundColor
+    )
+    begin { $mochimaruParts = New-Object Collections.Generic.List[string] }
+    process { foreach ($mochimaruItem in @($Object)) { $mochimaruParts.Add("$mochimaruItem") } }
+    end {
+        $mochimaruText = ($mochimaruParts -join "$Separator").Replace("`r`n", "`n")
+        $mochimaruLines = @($mochimaruText.Split("`n") | ForEach-Object { "$([char]27)[2004m$_" })
+        # -NoNewline の続きは同じ行なので、行の先頭の目印は付けない
+        if ($global:mochimaruHostContinues) { $mochimaruLines[0] = $mochimaruLines[0].Substring(7) }
+        [Console]::Out.Write($mochimaruLines -join "`n")
+        if (-not $NoNewline) { [Console]::Out.WriteLine() }
+        [Console]::Out.Flush()
+        $global:mochimaruHostContinues = [bool]$NoNewline
+    }
+}
+
 $global:LASTEXITCODE = 0
 try { & $mochimaruName @mochimaruArguments }
 finally {
