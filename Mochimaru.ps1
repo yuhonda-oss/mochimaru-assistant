@@ -1334,7 +1334,6 @@ function New-OutputLine([string]$Line, [hashtable]$State) {
 
 $MarkdownPattern = '^#{1,6} |\*\*|`|\[[^\]]+\]\(|^\s*[-*+] |^\s*\d+\. |^\s*>|(?<![\w*])\*[^*\s]|^\s*([-*_])(\s*\1){2,}\s*$'
 $MarkdownInlinePattern = '(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|(?<![\w*])\*[^*\s][^*\n]*?\*(?![\w*]))'
-$TableFont = 'BIZ UDGothic, MS Gothic, Consolas'       # 全角が半角のちょうど 2 文字分になる等幅フォント
 
 function New-MarkdownRun([string]$Text, [hashtable]$Look) {
     $run = New-Object Windows.Documents.Run $Text
@@ -1346,7 +1345,6 @@ function New-MarkdownRun([string]$Text, [hashtable]$Look) {
         $run.FontFamily = 'Consolas, BIZ UDGothic, MS Gothic'
         $run.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'OutCodeBack')
     }
-    if ($Look.Table) { $run.FontFamily = $TableFont }
     if ($Look.Link) { $run.TextDecorations = [Windows.TextDecorations]::Underline; $run.ToolTip = $Look.Link }
     $run
 }
@@ -1363,9 +1361,14 @@ function New-MarkdownLine([string]$Line, [string]$Kind) {
     elseif ($text -match '^\s*([-*_])(\s*\1){2,}\s*$') { return New-MarkdownRun ('─' * 24) @{ Color = 'OutMuted' } }
     elseif ($text -match '^(\s*)[-*+] (.*)$') { $text = $Matches[1] + '• ' + $Matches[2] }
     elseif ($text -match '^\s*> ?(.*)$') { $text = '┃ ' + $Matches[1]; $base = @{ Italic = $true; Color = 'OutMuted' } }
-    foreach ($piece in [regex]::Split($text, $MarkdownInlinePattern)) {
+    New-MarkdownInlines $text $base
+}
+
+# 行の中の太字・斜体・コード・リンクを、それぞれの見た目の Run にする（表のセルでも使う）
+function New-MarkdownInlines([string]$Text, [hashtable]$Base) {
+    foreach ($piece in [regex]::Split($Text, $MarkdownInlinePattern)) {
         if (-not $piece) { continue }
-        $look = $base.Clone()
+        $look = $Base.Clone()
         if ($piece -match '^\*\*(.+)\*\*$') { $look.Bold = $true; $piece = $Matches[1] }
         elseif ($piece -match '^`(.+)`$') { $look.Code = $true; $piece = $Matches[1] }
         elseif ($piece -match '^\[(.+)\]\((\S+)\)$') { $look.Color = 'OutInfo'; $look.Link = $Matches[2]; $piece = $Matches[1] }
@@ -1374,49 +1377,85 @@ function New-MarkdownLine([string]$Line, [string]$Kind) {
     }
 }
 
-# 表示幅。全角は 2
-function Get-TextWidth([string]$Text) {
-    $width = 0
-    foreach ($c in $Text.ToCharArray()) {
-        $n = [int]$c
-        if ([char]::IsLowSurrogate($c)) { continue }
-        if ([char]::IsHighSurrogate($c) -or ($n -ge 0x1100 -and $n -le 0x115F) -or ($n -ge 0x2E80 -and $n -le 0xA4CF) -or ($n -ge 0xAC00 -and $n -le 0xD7A3) -or
-            ($n -ge 0xF900 -and $n -le 0xFAFF) -or ($n -ge 0xFE30 -and $n -le 0xFE4F) -or ($n -ge 0xFF00 -and $n -le 0xFF60) -or ($n -ge 0xFFE0 -and $n -le 0xFFE6)) { $width += 2 }
-        else { $width += 1 }
-    }
-    $width
+# 表を置ける幅。回答の枠の中なら、枠の内側の幅
+function Get-TableSpace([bool]$InCard) {
+    $width = $jobsUi.Output.ViewportWidth
+    if (-not $width -or [double]::IsNaN($width)) { $width = $jobsUi.Output.ActualWidth - 24 }
+    if ($InCard -and $script:chatLayout) { $width = (Get-ChatBubbleWidth) - 32 }
+    elseif ($InCard) { $width -= 56 }     # 枠の内側の余白（最終回答は左の線が太い）と枠線の分
+    else { $width -= 8 }
+    [Math]::Max(160, $width)
 }
 
-# 表を、列の幅をそろえた等幅の文字にする。罫線は幅のずれない半角の記号を使う
+# 表の列の幅を決める。入りきるなら中身に合わせ、入りきらなければ中身の量に合わせて分け、セルの中で折り返す
+function Set-TableFit([hashtable]$Entry) {
+    $space = Get-TableSpace $Entry.InCard
+    $total = ($Entry.Natural | Measure-Object -Sum).Sum
+    $columns = $Entry.Grid.ColumnDefinitions
+    for ($i = 0; $i -lt $columns.Count; $i++) {
+        if ($total -le $space) { $columns[$i].Width = [Windows.GridLength]::Auto }
+        else { $columns[$i].Width = New-Object Windows.GridLength ([Math]::Min($Entry.Natural[$i], $space * 0.6)), 'Star' }
+    }
+    if ($total -le $space) { $Entry.Grid.Width = [double]::NaN } else { $Entry.Grid.Width = $space }
+}
+
+# Markdown の表を、行と列のある本物の表にする。見出しの行は太字で背景付き。:--: などの寄せ方に従う
 function New-MarkdownTable([Collections.Generic.List[string]]$Rows) {
     $cells = New-Object Collections.Generic.List[object]
     $header = $false
+    $aligns = @()
     foreach ($row in $Rows) {
-        $parts = @([regex]::Split($row.Trim().Trim('|'), '(?<!\\)\|') | ForEach-Object { ($_.Trim() -replace '\*\*|`', '').Replace('\|', '|') })
-        if (@($parts | Where-Object { $_ -notmatch '^:?-+:?$' }).Count -eq 0) { if ($cells.Count -eq 1) { $header = $true }; continue }
+        $parts = @([regex]::Split($row.Trim().Trim('|'), '(?<!\\)\|') | ForEach-Object { $_.Trim().Replace('\|', '|') })
+        if (@($parts | Where-Object { $_ -notmatch '^:?-+:?$' }).Count -eq 0) {
+            if ($cells.Count -eq 1) { $header = $true }
+            $aligns = @($parts | ForEach-Object { if ($_ -match '^:-+:$') { 'Center' } elseif ($_ -match '-:$') { 'Right' } else { 'Left' } })
+            continue
+        }
         $cells.Add($parts)
     }
     if (-not $cells.Count) { return }
     $columns = ($cells | ForEach-Object { $_.Count } | Measure-Object -Maximum).Maximum
-    $widths = foreach ($i in 0..($columns - 1)) { ($cells | ForEach-Object { if ($i -lt $_.Count) { Get-TextWidth $_[$i] } else { 0 } } | Measure-Object -Maximum).Maximum }
-    $format = {
-        param($Parts)
-        $padded = for ($i = 0; $i -lt $columns; $i++) {
-            $value = if ($i -lt $Parts.Count) { $Parts[$i] } else { '' }
-            $value + (' ' * ($widths[$i] - (Get-TextWidth $value)))
+    $grid = New-Object Windows.Controls.Grid
+    $grid.HorizontalAlignment = 'Left'
+    foreach ($c in 1..$columns) { $grid.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition)) }
+    $natural = New-Object double[] $columns
+    for ($r = 0; $r -lt $cells.Count; $r++) {
+        $grid.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition -Property @{ Height = [Windows.GridLength]::Auto }))
+        $isHead = $header -and $r -eq 0
+        for ($c = 0; $c -lt $columns; $c++) {
+            $value = if ($c -lt $cells[$r].Count) { $cells[$r][$c] } else { '' }
+            $block = New-Object Windows.Controls.TextBlock
+            $block.TextWrapping = 'Wrap'
+            $block.FontSize = 13
+            $block.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Ink')
+            if ($c -lt $aligns.Count) { $block.TextAlignment = $aligns[$c] }
+            foreach ($run in @(New-MarkdownInlines $value @{ Bold = $isHead })) { $block.Inlines.Add($run) }
+            $block.Measure((New-Object Windows.Size ([double]::PositiveInfinity), ([double]::PositiveInfinity)))
+            $natural[$c] = [Math]::Max($natural[$c], $block.DesiredSize.Width + 15)
+            $cell = New-Object Windows.Controls.Border
+            $cell.BorderThickness = '0,0,1,1'
+            $cell.Padding = '7,3'
+            $cell.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'Line')
+            if ($isHead) { $cell.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'Sub') }
+            $cell.Child = $block
+            [Windows.Controls.Grid]::SetRow($cell, $r)
+            [Windows.Controls.Grid]::SetColumn($cell, $c)
+            [void]$grid.Children.Add($cell)
         }
-        '| ' + ($padded -join ' | ') + ' |'
     }
-    $lines = @(foreach ($parts in $cells) { & $format $parts })
-    $rule = '|' + (($widths | ForEach-Object { '-' * ($_ + 2) }) -join '+') + '|'
-    if ($header) {
-        New-MarkdownRun $lines[0] @{ Bold = $true; Table = $true }
-        New-Object Windows.Documents.LineBreak
-        New-MarkdownRun $rule @{ Color = 'OutMuted'; Table = $true }
-        New-Object Windows.Documents.LineBreak
-        $lines = @($lines | Select-Object -Skip 1)
-    }
-    foreach ($line in $lines) { New-MarkdownRun $line @{ Table = $true }; New-Object Windows.Documents.LineBreak }
+    $frame = New-Object Windows.Controls.Border
+    $frame.BorderThickness = '1,1,0,0'
+    $frame.Margin = '0,3,0,3'
+    $frame.HorizontalAlignment = 'Left'
+    $frame.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'Line')
+    $frame.Child = $grid
+    $entry = @{ Grid = $grid; Natural = $natural; InCard = [bool]$script:outputView.InCard }
+    Set-TableFit $entry
+    $script:outputView.Tables.Add($entry)
+    $holder = New-Object Windows.Documents.InlineUIContainer $frame
+    $holder.Tag = $entry        # 仮に置いた表を取り除くとき、幅の合わせ直しの対象からも外す
+    $holder
+    New-Object Windows.Documents.LineBreak
 }
 
 # 出力欄に新しい段落を足して、以後の出力をそこに入れる。$Style が Card なら回答の白い枠、Final なら最終回答の枠
@@ -1479,6 +1518,7 @@ function Update-ChatWidth {
     if (-not $script:outputView) { return }
     $width = New-Object Windows.GridLength (Get-ChatBubbleWidth)
     foreach ($table in $script:outputView.ChatRows) { $table.Columns[1].Width = $width }
+    foreach ($entry in $script:outputView.Tables) { Set-TableFit $entry }      # Markdown の表も合わせる
 }
 
 # 最終回答の印（強調色の丸に白いチェック）。チャット表示で、アイコンの右上に重ねる。$Size はピクセル。$Ring なら白いふちを付ける
@@ -1676,7 +1716,7 @@ function Clear-OutputView {
     $paragraph.Margin = '0'
     $document.Blocks.Add($paragraph)
     $jobsUi.Output.Document = $document
-    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; Prompt = (New-Object Text.StringBuilder); SkipBlank = $false; ChatRows = (New-Object Collections.Generic.List[object]); State = @{ Fence = $false; FenceLen = 3; Edge = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
+    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; Prompt = (New-Object Text.StringBuilder); SkipBlank = $false; ChatRows = (New-Object Collections.Generic.List[object]); Tables = (New-Object Collections.Generic.List[object]); State = @{ Fence = $false; FenceLen = 3; Edge = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
 }
 
 # ---- モデルと使用量 ----
@@ -1738,7 +1778,10 @@ function Get-JobInfo([hashtable]$Job) {
 function Add-OutputText([string]$Text) {
     $view = $script:outputView
     $inlines = $view.Paragraph.Inlines
-    foreach ($inline in @($view.Pending) + @($view.TableInlines)) { [void]$inlines.Remove($inline) }
+    foreach ($inline in @($view.Pending) + @($view.TableInlines)) {
+        [void]$inlines.Remove($inline)
+        if ($inline.Tag -is [hashtable]) { [void]$view.Tables.Remove($inline.Tag) }
+    }
     $view.TableInlines = @()
     $lines = ($view.Rest + $Text).Replace("`r`n", "`n").Replace("`r", "`n").Split("`n")
     # 色の指定がなく、種類が同じ行は、まとめて 1 つの Run にする（行ごとに作ると、長い出力の表示に何秒もかかる）
