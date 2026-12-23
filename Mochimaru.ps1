@@ -599,6 +599,7 @@ function Read-JobOutput([hashtable]$Job) {
 # 回答の始まりと終わりの目印。色の指定と同じ形なので、「結果をコピー」では取り除かれる
 $AnswerStart = "$([char]27)[2001m"
 $AnswerEnd = "$([char]27)[2002m"
+$LauncherFence = '`````'      # Write-Host の行を囲む印。案内の中に ``` があっても途中で閉じないよう、長めにする
 $LauncherMark = "$([char]27)[2004m"     # Write-Host の行の先頭（Invoke-ProfileCommand.ps1 が付ける）
 $FinalStart = "$([char]27)[2003m"       # 最終回答（Autopilot の作業完了）の始まり。終わりは $AnswerEnd
 $CopilotEventTypes = 'assistant.message_delta', 'assistant.message', 'user.message', 'tool.execution_start', 'tool.execution_complete',
@@ -611,7 +612,6 @@ function ConvertFrom-CopilotOutput([hashtable]$Job, [string]$Text, [bool]$Final)
     if ($all) {
         $all = [regex]::Replace($all, "(?<=[^\n])$([regex]::Escape($LauncherMark))", "`n$LauncherMark")
         if ($all.StartsWith($LauncherMark) -and $Job.LastChar -and $Job.LastChar -ne "`n") { $all = "`n" + $all }
-        $Job.LastChar = $all[$all.Length - 1]
     }
     $out = New-Object Text.StringBuilder
     $start = 0
@@ -620,20 +620,24 @@ function ConvertFrom-CopilotOutput([hashtable]$Job, [string]$Text, [bool]$Final)
         $start = $end + 1
     }
     $rest = $all.Substring($start)
-    # JSON の行は、行がそろってから読む。それ以外は、途中まででも出す
-    if (-not $Final -and $rest.TrimStart().StartsWith('{')) { $Job.JsonRest = $rest }
+    # JSON の行と Write-Host の行は、行がそろってから読む（途中で分かれて届くと、別の行と見なしてしまう）。
+    # Write-Host のまとめの途中も同じ。それ以外は、途中まででも出す
+    if (-not $Final -and $rest -and ($rest.TrimStart().StartsWith('{') -or $rest.StartsWith($LauncherMark) -or $Job.Launcher)) { $Job.JsonRest = $rest }
     else { [void]$out.Append((Format-CopilotLine $Job $rest)) }
+    # 最後に処理し終えた文字を覚える。待たせている途中の行は、まだ処理していないので数えない
+    $done = $all.Length - $Job.JsonRest.Length
+    if ($done -gt 0) { $Job.LastChar = $all[$done - 1] }
     if ($Final -and $Job.Launcher) {        # 最後まで Write-Host の行だったら、まとめを閉じる
         $Job.Launcher = $false
         if ($out.Length -and $out[$out.Length - 1] -ne "`n") { [void]$out.Append("`n") }
-        [void]$out.Append('```' + "`n")
+        [void]$out.Append($LauncherFence + "`n")
     }
     $out.ToString()
 }
 
 function Format-CopilotLine([hashtable]$Job, [string]$Line) {
     # Write-Host の行（コマンド自身の案内）は、続いているあいだ 1 つのコードブロックにまとめる（回答の外なので、たたまれる）
-    $fence = '```'
+    $fence = $LauncherFence
     if ($Line.StartsWith($LauncherMark)) {
         $text = $Line.Substring($LauncherMark.Length)
         if ($Job.Launcher) { return $text }
@@ -719,7 +723,7 @@ function Format-CopilotEvent([hashtable]$Job, $Record) {
             }
             $content = [string]$data.result.content
             if (-not $content.Trim()) { return "$head  └ $(Get-Phrase 'NoToolOutput')`n`n" }
-            $fence = '```'      # コードと同じ枠で表示する
+            $fence = Get-Fence $content      # コードと同じ枠で表示する。中身の ``` で途中で閉じないよう、それより長い印にする
             return "$head$fence`n$($content.TrimEnd())`n$fence`n`n"
         }
         'session.task_complete' { return Format-FinalAnswer $Job ([string]$data.summary) ($data.success -ne $false) ([string]$data.reason) }
@@ -1183,11 +1187,33 @@ $AnsiColors = '#3B3B3B', '#C62828', '#2E7D32', '#9A6700', '#1F5FAD', '#8E3FA8', 
 function Remove-ColorCode([string]$Text) { [regex]::Replace($Text, $ColorCodePattern, '') }
 
 # 1 行の種類。$State は表示中の出力全体で引き継ぐ（コードの囲み・差分・字下げの続き）
+# コードの囲みの終わりの行か（開いたときと同じ長さ以上の、バッククォートだけの行）
+function Test-FenceEnd([string]$Line, [int]$Length) {
+    $text = $Line.Trim()
+    $text.Length -ge $Length -and $text -match '^`+$'
+}
+
+# 中身を囲むのに使う印。中身の行頭に出てくるバッククォートの並びより 1 つ長くする（最低 3 つ）
+function Get-Fence([string]$Content) {
+    $longest = 2
+    foreach ($match in [regex]::Matches($Content, '(?m)^\s*(`{3,})')) { $longest = [Math]::Max($longest, $match.Groups[1].Length) }
+    '`' * ($longest + 1)
+}
+
 function Get-LineKind([string]$Line, [hashtable]$State) {
     $plain = Remove-ColorCode $Line
     $text = $plain.TrimStart()
-    if ($text.StartsWith('```')) { $State.Fence = -not $State.Fence; $State.Block = ''; return 'Code' }
-    if ($State.Fence) { return 'Code' }
+    # コードの囲み。Markdown と同じく、開いたときと同じ長さ以上のバッククォートだけの行で閉じる。
+    # Edge は、その行が囲みの始まりか終わり（表示しない行）なら $true
+    $State.Edge = $false
+    $fence = [regex]::Match($text, '^(`{3,})')
+    if ($State.Fence) {
+        if ($fence.Success -and $fence.Groups[1].Length -ge $State.FenceLen -and $text.TrimEnd() -match '^`+$') {
+            $State.Fence = $false; $State.Edge = $true; $State.Block = ''
+        }
+        return 'Code'
+    }
+    if ($fence.Success) { $State.Fence = $true; $State.FenceLen = $fence.Groups[1].Length; $State.Edge = $true; $State.Block = ''; return 'Code' }
     if (-not $text) { $State.Block = ''; $State.Diff = $false; return '' }
     if ($plain.StartsWith('▶ ')) { $State.Block = 'Prompt'; return 'Prompt' }
     if ($State.Block -eq 'Prompt') { return 'Prompt' }       # 複数行のプロンプトは、空行まで続く
@@ -1591,7 +1617,7 @@ function Clear-OutputView {
     $paragraph.Margin = '0'
     $document.Blocks.Add($paragraph)
     $jobsUi.Output.Document = $document
-    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; Prompt = (New-Object Text.StringBuilder); SkipBlank = $false; ChatRows = (New-Object Collections.Generic.List[object]); State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
+    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; Prompt = (New-Object Text.StringBuilder); SkipBlank = $false; ChatRows = (New-Object Collections.Generic.List[object]); State = @{ Fence = $false; FenceLen = 3; Edge = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
 }
 
 # 進捗ウィンドウに出力を足す。行の種類は行が届ききってから決まるので、途中までの行は仮に置いて、次に届いたら置き直す
@@ -1618,7 +1644,7 @@ function Add-OutputText([string]$Text) {
         }
         # 回答の外のコードブロック（ツールの結果など）は、たためるよう別にためる
         if ($view.Code) {
-            if ((Remove-ColorCode $line).TrimStart().StartsWith('```')) { $view.State.Fence = $false; Close-CodeBlock }
+            if (Test-FenceEnd (Remove-ColorCode $line) $view.State.FenceLen) { $view.State.Fence = $false; Close-CodeBlock }
             else { Add-CodeLine (Remove-ColorCode $line) }
             continue
         }
@@ -1642,12 +1668,12 @@ function Add-OutputText([string]$Text) {
             }
             # Markdown として整える。表は最後の行がそろうまでためる
             $isTableRow = $kind -eq '' -and $line.TrimStart().StartsWith('|')
-            if ($isTableRow -or $view.Table.Count -or ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) -or ($kind -in '', 'Heading' -and $line -match $MarkdownPattern)) {
+            if ($isTableRow -or $view.Table.Count -or ($kind -eq 'Code' -and $view.State.Edge) -or ($kind -in '', 'Heading' -and $line -match $MarkdownPattern)) {
                 if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear(); $groupKind = $null }
             }
             if ($isTableRow) { $view.Table.Add($line); continue }
             if ($view.Table.Count) { foreach ($inline in @(New-MarkdownTable $view.Table)) { $inlines.Add($inline) }; $view.Table.Clear() }
-            if ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) {
+            if ($kind -eq 'Code' -and $view.State.Edge) {
                 if ($view.State.Fence -and -not $view.InCard) { Open-CodeBlock }       # 始まりの ```（Get-LineKind が Fence を立てた）
                 continue        # コードを囲む ``` の行は出さない
             }
