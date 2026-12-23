@@ -55,6 +55,8 @@ $Phrases = @{
     WarnSession        = '注意: 会話を続ける引数に {{session}} がないので、どの会話の続きかが伝わらないよ。', '注意: 会話を続ける引数に {{session}} がないため、どの会話の続きかが伝わりません。'
     WarnPrompt         = '注意: 追加のプロンプトの引数に {{prompt}} がないので、入力した文章が渡らないよ。', '注意: 追加のプロンプトの引数に {{prompt}} がないため、入力した文章が渡りません。'
     AskDiscard         = '設定の変更を、保存せずに捨てる？', '設定の変更を保存せずに破棄しますか？'
+    ToolFailed         = 'ツールが失敗したよ', 'ツールが失敗しました'
+    NoToolOutput       = '（出力なし）', '（出力なし）'
     OutputCut          = '…（前のほうは省略したよ。全部ほしいときは「結果をコピー」を使ってね）', '…（前の部分は省略しています。全文は「結果をコピー」で取得できます）'
     Truncated          = '…(長いので省略したよ)', '…(長いため省略しました)'
     TemplateUnreadable = '定型文を読み込めなかったよ…', '定型文を読み込めませんでした。'
@@ -463,6 +465,10 @@ function New-InquiryJob([hashtable]$Config, [string]$Number, [string]$Prompt) {
         Process  = $null
         Streams  = @()
         Output   = New-Object Text.StringBuilder
+        JsonRest = ''       # Copilot CLI の JSON の、行の途中まで届いた分
+        Streamed = @{}      # 少しずつ表示した回答の messageId
+        Tools    = @{}      # 実行中のツール。toolCallId → 表示名
+        LastTool = ''       # 最後に実行を始めたツールの toolCallId
         Tail     = ''       # 途中で切れた色指定（次の出力とつなげる）
         Clock    = New-Object Diagnostics.Stopwatch
         Quiet    = New-Object Diagnostics.Stopwatch     # 終了してから出力が途絶えている時間
@@ -495,6 +501,7 @@ function Set-FollowUp([hashtable]$Job, [hashtable]$Config, [string]$Prompt) {
     $Job.Process = $null
     $Job.Streams = @()
     $Job.Tail = ''
+    $Job.JsonRest = ''
     $Job.EndedAt = $null
     $Job.Clock.Reset()
     $Job.Quiet.Reset()
@@ -557,9 +564,100 @@ function Read-JobOutput([hashtable]$Job) {
     $cut = [regex]::Match($text, '\x1b(\[[0-?]*[ -/]*|\][^\x07\x1b]{0,200})?$')
     $Job.Tail = $cut.Value
     if ($cut.Success) { $text = $text.Substring(0, $cut.Index) }
+    $text = ConvertFrom-CopilotOutput $Job $text $false
     if ($Job.Output.Length -eq 0) { $text = $text.TrimStart() }
     if ($Job.Output.Length + $text.Length -ge $Job.Limit) { $text += "`r`n" + (Get-Phrase 'Truncated') }
     Add-JobText $Job $text
+}
+
+# ---- Copilot CLI の JSON 出力 ----
+# --output-format=json で動かすと、画面なしでは省略されるツールの結果も全文が届く。
+# 1 行 1 イベントの JSON を、読みやすい文章に組み立て直す。JSON でない行はそのまま出す
+
+$CopilotEventTypes = 'assistant.message_delta', 'assistant.message', 'user.message', 'tool.execution_start', 'tool.execution_complete',
+    'session.info', 'session.warning', 'session.error', 'result'
+
+function ConvertFrom-CopilotOutput([hashtable]$Job, [string]$Text, [bool]$Final) {
+    $all = $Job.JsonRest + $Text
+    $Job.JsonRest = ''
+    $out = New-Object Text.StringBuilder
+    $start = 0
+    while (($end = $all.IndexOf("`n", $start)) -ge 0) {
+        [void]$out.Append((Format-CopilotLine $Job $all.Substring($start, $end - $start + 1)))
+        $start = $end + 1
+    }
+    $rest = $all.Substring($start)
+    # JSON の行は、行がそろってから読む。それ以外は、途中まででも出す
+    if (-not $Final -and $rest.TrimStart().StartsWith('{')) { $Job.JsonRest = $rest }
+    else { [void]$out.Append((Format-CopilotLine $Job $rest)) }
+    $out.ToString()
+}
+
+function Format-CopilotLine([hashtable]$Job, [string]$Line) {
+    $match = [regex]::Match($Line, '^\s*\{"type":"([^"]+)"')
+    if (-not $match.Success) { return $Line }
+    if ($match.Groups[1].Value -notin $CopilotEventTypes) { return '' }     # 内部の細かいイベントは出さない
+    try { $record = $Line | ConvertFrom-Json } catch { return $Line }
+    Format-CopilotEvent $Job $record
+}
+
+# ツールの引数のうち、何をしたかがわかるものを 1 つ選ぶ。なければ全部
+function Format-ToolArgument($Arguments) {
+    if ($null -eq $Arguments) { return '' }
+    foreach ($name in 'command', 'path', 'pattern', 'query', 'url', 'description') {
+        $value = $Arguments.$name
+        if ($value -is [string] -and $value.Trim()) { return ': ' + $value.Trim() }
+    }
+    ': ' + (ConvertTo-Json -InputObject $Arguments -Compress -Depth 8)
+}
+
+function Format-CopilotEvent([hashtable]$Job, $Record) {
+    $data = $Record.data
+    switch ($Record.type) {
+        'assistant.message_delta' { $Job.Streamed[[string]$data.messageId] = $true; return [string]$data.deltaContent }
+        'assistant.message' {
+            if ($Job.Streamed.ContainsKey([string]$data.messageId)) { return "`n`n" }      # 少しずつ表示し終えた
+            if ([string]$data.content) { return [string]$data.content + "`n`n" }
+            return ''
+        }
+        'user.message' { if ($Job.Prompt) { return '' } else { return "▶ $($data.content)`n`n" } }      # もちまるが ▶ の行を出していなければ出す
+        'tool.execution_start' {
+            $title = [string]$data.toolTitle
+            if (-not $title) { $title = [string]$data.toolName }
+            $label = "$title$(Format-ToolArgument $data.arguments)"
+            $Job.Tools[[string]$data.toolCallId] = $label
+            $Job.LastTool = [string]$data.toolCallId
+            return "● $label`n"
+        }
+        'tool.execution_complete' {
+            # 複数のツールが同時に動いたときは、どのツールの結果かを添える
+            $id = [string]$data.toolCallId
+            $head = ''
+            if ($id -and $id -ne $Job.LastTool -and $Job.Tools.ContainsKey($id)) { $head = "  └ $($Job.Tools[$id])`n" }
+            $Job.Tools.Remove($id)
+            $Job.LastTool = ''
+            if ($data.success -eq $false) {
+                $message = [string]$data.error.message
+                if (-not $message) { $message = [string]$data.result.content }
+                return "$head✗ $(Get-Phrase 'ToolFailed'): $($message.Trim())`n`n"
+            }
+            $content = [string]$data.result.content
+            if (-not $content.Trim()) { return "$head  └ $(Get-Phrase 'NoToolOutput')`n`n" }
+            $fence = '```'      # コードと同じ枠で表示する
+            return "$head$fence`n$($content.TrimEnd())`n$fence`n`n"
+        }
+        'session.info' { return "● $($data.message)`n`n" }
+        'session.warning' { return "! $($data.message)`n`n" }
+        'session.error' { return "Error: $($data.message)`n`n" }
+        'result' {
+            $usage = $Record.usage
+            if (-not $usage) { return '' }
+            $changes = $usage.codeChanges
+            $seconds = [Math]::Round([double]$usage.sessionDurationMs / 1000)
+            return "Changes    +$([int]$changes.linesAdded) -$([int]$changes.linesRemoved)`nRequests   $($usage.premiumRequests) (${seconds}s)`n"
+        }
+    }
+    ''
 }
 
 # 子プロセスごと止める。あと片づけは Update-Job が行う
@@ -594,7 +692,10 @@ function Start-WaitingJob {
 # 終わった処理の結果を、一覧とキャラクターで知らせる
 function Complete-Job([hashtable]$Job) {
     $Job.Clock.Stop()
-    if ($Job.Tail) { Add-JobText $Job ([regex]::Replace($Job.Tail, '\x1b\S?', '')); $Job.Tail = '' }      # 最後まで完成しなかった制御は捨て、文字は出す
+    # 最後まで完成しなかった制御は捨てて文字は出し、途中まで届いた JSON の行も読む
+    $rest = [regex]::Replace($Job.Tail, '\x1b\S?', '')
+    $Job.Tail = ''
+    if ($rest -or $Job.JsonRest) { Add-JobText $Job (ConvertFrom-CopilotOutput $Job $rest $true) }
     $Job.EndedAt = $Job.Clock.Elapsed
     try {
         if ([IO.File]::Exists($Job.HomeFile)) {
@@ -998,7 +1099,7 @@ function Add-JobText([hashtable]$Job, [string]$Text) {
 # スクリプトが色の指定（SGR）を出していれば、その部分はそちらの色にする
 
 $ColorCodePattern = '\x1b\[([0-9;:]*)m'
-$SummaryPattern = '^(Changes|AI Credits|Tokens|Resume) +\S'      # Copilot CLI が最後に出すまとめ
+$SummaryPattern = '^(Changes|AI Credits|Tokens|Resume|Requests) +\S'      # Copilot CLI が最後に出すまとめ
 $AnsiColors = '#3B3B3B', '#C62828', '#2E7D32', '#9A6700', '#1F5FAD', '#8E3FA8', '#0B7A86', '#6E6E6E',
     '#5C5C5C', '#E0443E', '#3E9B4F', '#B8860B', '#3B7DD8', '#B058C8', '#16A0B0', '#9A9A9A'     # 明るい背景で読める色に寄せている
 
@@ -1080,7 +1181,7 @@ function New-OutputLine([string]$Line, [hashtable]$State) {
         if ($i % 2 -eq 1) { Update-ColorState $parts[$i] $State; continue }
         if (-not $parts[$i]) { continue }
         if ($kind -ne 'Summary' -or $State.Color) { New-OutputRun $parts[$i] $kind $State; continue }
-        foreach ($piece in [regex]::Split($parts[$i], '(^(?:Changes|AI Credits|Tokens|Resume) +|\+\d+|(?<=\s)-\d+)')) {
+        foreach ($piece in [regex]::Split($parts[$i], '(^(?:Changes|AI Credits|Tokens|Resume|Requests) +|\+\d+|(?<=\s)-\d+)')) {
             if (-not $piece) { continue }
             $sub = ''
             if ($piece -match '^[A-Z].* $') { $sub = 'Muted' } elseif ($piece -match '^\+\d') { $sub = 'Ok' } elseif ($piece -match '^-\d') { $sub = 'Bad' }

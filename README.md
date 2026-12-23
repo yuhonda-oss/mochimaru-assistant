@@ -117,6 +117,7 @@ function ask {
         if ($env:MOCHIMARU_SESSION_ID) { $options += "--session-id=$env:MOCHIMARU_SESSION_ID" }
     }
     if ($Prompt) { $options += '--interactive', $Prompt }       # 再開だけのときは付けない
+    if ($env:MOCHIMARU_SESSION_ID) { $options += '--output-format=json' }      # もちまるが全文を読みやすく表示する
     copilot @options @Rest
 }
 ```
@@ -134,6 +135,7 @@ function ask {
 設定すると、進捗ウィンドウに追加プロンプトの欄と「ターミナルでひらく」が出ます。どちらも、その番号の処理が終わってから使えます。
 
 - `{session}` は会話の ID、`{prompt}` は入力した文章に置き換わります。
+- **出力の全文を見るには**: Copilot CLI は、画面なしで動くとファイルの中身やコマンドの結果を「`2 lines …`」のように省略します。上の例のように、もちまるから呼ばれたとき（環境変数 `MOCHIMARU_SESSION_ID` があるとき）だけ `--output-format=json` を付けると、省略されない全文が届きます。もちまるは、それを回答・ツールの実行・結果に分けて色付きで表示します。「ターミナルでひらく」では付かないので、ターミナルの表示は変わりません。
 - 実行する場所は、最初に `copilot` を呼んだときのフォルダーです。スクリプトの中で `cd` していても、番号ごとに覚えて同じ場所で続けます。覚えられるのは、`command` でプロファイルの関数を呼ぶ場合だけです。それ以外や、スクリプトが別の PowerShell を起動してから `cd` する場合は、ユーザーフォルダーなど別の場所になることがあります。
 - Windows Terminal が入っていれば、番号を名前にしたタブで開きます。入っていなければ、`powershellPath` の PowerShell を新しいウィンドウで開きます。
 - 追加のプロンプトを送る前に、その会話を開いているターミナルを閉じてください。開いたままだと、Copilot CLI が `SessionInUseError` で止めます。
