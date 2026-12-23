@@ -28,5 +28,7 @@
   <SolidColorBrush x:Key="OutWarn" Color="#8A5A00"/>
   <SolidColorBrush x:Key="OutMuted" Color="#5F6B7A"/>
   <SolidColorBrush x:Key="OutHeading" Color="#1F2933"/>
+  <SolidColorBrush x:Key="OutCard" Color="#FFFFFF"/>      <!-- Copilot の回答を囲む枠 -->
+  <SolidColorBrush x:Key="OutCardLine" Color="#C9D1DA"/>
   <SolidColorBrush x:Key="OutCodeBack" Color="#E3E8EE"/>
 </ResourceDictionary>

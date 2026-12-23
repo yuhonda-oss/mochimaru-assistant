@@ -574,6 +574,9 @@ function Read-JobOutput([hashtable]$Job) {
 # --output-format=json で動かすと、画面なしでは省略されるツールの結果も全文が届く。
 # 1 行 1 イベントの JSON を、読みやすい文章に組み立て直す。JSON でない行はそのまま出す
 
+# 回答の始まりと終わりの目印。色の指定と同じ形なので、「結果をコピー」では取り除かれる
+$AnswerStart = "$([char]27)[2001m"
+$AnswerEnd = "$([char]27)[2002m"
 $CopilotEventTypes = 'assistant.message_delta', 'assistant.message', 'user.message', 'tool.execution_start', 'tool.execution_complete',
     'session.info', 'session.warning', 'session.error', 'result'
 
@@ -614,10 +617,15 @@ function Format-ToolArgument($Arguments) {
 function Format-CopilotEvent([hashtable]$Job, $Record) {
     $data = $Record.data
     switch ($Record.type) {
-        'assistant.message_delta' { $Job.Streamed[[string]$data.messageId] = $true; return [string]$data.deltaContent }
+        'assistant.message_delta' {
+            $id = [string]$data.messageId
+            if ($Job.Streamed.ContainsKey($id)) { return [string]$data.deltaContent }
+            $Job.Streamed[$id] = $true
+            return "`n$AnswerStart`n" + [string]$data.deltaContent
+        }
         'assistant.message' {
-            if ($Job.Streamed.ContainsKey([string]$data.messageId)) { return "`n`n" }      # 少しずつ表示し終えた
-            if ([string]$data.content) { return [string]$data.content + "`n`n" }
+            if ($Job.Streamed.ContainsKey([string]$data.messageId)) { return "`n$AnswerEnd`n" }      # 少しずつ表示し終えた
+            if ([string]$data.content) { return "`n$AnswerStart`n" + [string]$data.content + "`n$AnswerEnd`n" }
             return ''
         }
         'user.message' { if ($Job.Prompt) { return '' } else { return "▶ $($data.content)`n`n" } }      # もちまるが ▶ の行を出していなければ出す
@@ -1190,6 +1198,121 @@ function New-OutputLine([string]$Line, [hashtable]$State) {
     }
 }
 
+# ---- Markdown のプレビュー ----
+# Copilot の回答は Markdown なので、記号を消して見た目を整える。「結果をコピー」は元の Markdown のまま
+
+$MarkdownPattern = '^#{1,6} |\*\*|`|\[[^\]]+\]\(|^\s*[-*+] |^\s*\d+\. |^\s*>|(?<![\w*])\*[^*\s]|^\s*([-*_])(\s*\1){2,}\s*$'
+$MarkdownInlinePattern = '(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|(?<![\w*])\*[^*\s][^*\n]*?\*(?![\w*]))'
+$TableFont = 'BIZ UDGothic, MS Gothic, Consolas'       # 全角が半角のちょうど 2 文字分になる等幅フォント
+
+function New-MarkdownRun([string]$Text, [hashtable]$Look) {
+    $run = New-Object Windows.Documents.Run $Text
+    if ($Look.Size) { $run.FontSize = $Look.Size }
+    if ($Look.Bold) { $run.FontWeight = 'Bold' }
+    if ($Look.Italic) { $run.FontStyle = 'Italic' }
+    if ($Look.Color) { $run.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $Look.Color) }
+    if ($Look.Code) {
+        $run.FontFamily = 'Consolas, BIZ UDGothic, MS Gothic'
+        $run.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'OutCodeBack')
+    }
+    if ($Look.Table) { $run.FontFamily = $TableFont }
+    if ($Look.Link) { $run.TextDecorations = [Windows.TextDecorations]::Underline; $run.ToolTip = $Look.Link }
+    $run
+}
+
+# 1 行分。見出し・箇条書き・引用・区切り線と、行の中の太字・斜体・コード・リンク
+function New-MarkdownLine([string]$Line, [string]$Kind) {
+    $base = @{}
+    $text = $Line
+    if ($Kind -eq 'Heading') {
+        $match = [regex]::Match($text, '^(#{1,6})\s+(.*)$')
+        $base = @{ Bold = $true; Color = 'OutHeading'; Size = (18, 16, 14.5, 14, 13, 13)[$match.Groups[1].Length - 1] }
+        $text = $match.Groups[2].Value
+    }
+    elseif ($text -match '^\s*([-*_])(\s*\1){2,}\s*$') { return New-MarkdownRun ('─' * 24) @{ Color = 'OutMuted' } }
+    elseif ($text -match '^(\s*)[-*+] (.*)$') { $text = $Matches[1] + '• ' + $Matches[2] }
+    elseif ($text -match '^\s*> ?(.*)$') { $text = '┃ ' + $Matches[1]; $base = @{ Italic = $true; Color = 'OutMuted' } }
+    foreach ($piece in [regex]::Split($text, $MarkdownInlinePattern)) {
+        if (-not $piece) { continue }
+        $look = $base.Clone()
+        if ($piece -match '^\*\*(.+)\*\*$') { $look.Bold = $true; $piece = $Matches[1] }
+        elseif ($piece -match '^`(.+)`$') { $look.Code = $true; $piece = $Matches[1] }
+        elseif ($piece -match '^\[(.+)\]\((\S+)\)$') { $look.Color = 'OutInfo'; $look.Link = $Matches[2]; $piece = $Matches[1] }
+        elseif ($piece -match '^\*([^*].*)\*$') { $look.Italic = $true; $piece = $Matches[1] }
+        New-MarkdownRun $piece $look
+    }
+}
+
+# 表示幅。全角は 2
+function Get-TextWidth([string]$Text) {
+    $width = 0
+    foreach ($c in $Text.ToCharArray()) {
+        $n = [int]$c
+        if ([char]::IsLowSurrogate($c)) { continue }
+        if ([char]::IsHighSurrogate($c) -or ($n -ge 0x1100 -and $n -le 0x115F) -or ($n -ge 0x2E80 -and $n -le 0xA4CF) -or ($n -ge 0xAC00 -and $n -le 0xD7A3) -or
+            ($n -ge 0xF900 -and $n -le 0xFAFF) -or ($n -ge 0xFE30 -and $n -le 0xFE4F) -or ($n -ge 0xFF00 -and $n -le 0xFF60) -or ($n -ge 0xFFE0 -and $n -le 0xFFE6)) { $width += 2 }
+        else { $width += 1 }
+    }
+    $width
+}
+
+# 表を、列の幅をそろえた等幅の文字にする。罫線は幅のずれない半角の記号を使う
+function New-MarkdownTable([Collections.Generic.List[string]]$Rows) {
+    $cells = New-Object Collections.Generic.List[object]
+    $header = $false
+    foreach ($row in $Rows) {
+        $parts = @([regex]::Split($row.Trim().Trim('|'), '(?<!\\)\|') | ForEach-Object { ($_.Trim() -replace '\*\*|`', '').Replace('\|', '|') })
+        if (@($parts | Where-Object { $_ -notmatch '^:?-+:?$' }).Count -eq 0) { if ($cells.Count -eq 1) { $header = $true }; continue }
+        $cells.Add($parts)
+    }
+    if (-not $cells.Count) { return }
+    $columns = ($cells | ForEach-Object { $_.Count } | Measure-Object -Maximum).Maximum
+    $widths = foreach ($i in 0..($columns - 1)) { ($cells | ForEach-Object { if ($i -lt $_.Count) { Get-TextWidth $_[$i] } else { 0 } } | Measure-Object -Maximum).Maximum }
+    $format = {
+        param($Parts)
+        $padded = for ($i = 0; $i -lt $columns; $i++) {
+            $value = if ($i -lt $Parts.Count) { $Parts[$i] } else { '' }
+            $value + (' ' * ($widths[$i] - (Get-TextWidth $value)))
+        }
+        '| ' + ($padded -join ' | ') + ' |'
+    }
+    $lines = @(foreach ($parts in $cells) { & $format $parts })
+    $rule = '|' + (($widths | ForEach-Object { '-' * ($_ + 2) }) -join '+') + '|'
+    if ($header) {
+        New-MarkdownRun $lines[0] @{ Bold = $true; Table = $true }
+        New-Object Windows.Documents.LineBreak
+        New-MarkdownRun $rule @{ Color = 'OutMuted'; Table = $true }
+        New-Object Windows.Documents.LineBreak
+        $lines = @($lines | Select-Object -Skip 1)
+    }
+    foreach ($line in $lines) { New-MarkdownRun $line @{ Table = $true }; New-Object Windows.Documents.LineBreak }
+}
+
+# 出力欄に新しい段落を足して、以後の出力をそこに入れる。$Card なら回答用の白い枠
+function Switch-OutputParagraph([bool]$Card) {
+    $view = $script:outputView
+    # 前の段落の終わりの空行は、段落の間隔と重なるので消す
+    $inlines = $view.Paragraph.Inlines
+    while ($inlines.LastInline) {
+        $last = $inlines.LastInline
+        if ($last -is [Windows.Documents.LineBreak]) { [void]$inlines.Remove($last); continue }
+        if ($last -is [Windows.Documents.Run] -and $last.Text -match '\n$') { $last.Text = $last.Text.TrimEnd("`n"); if (-not $last.Text) { [void]$inlines.Remove($last) }; continue }
+        break
+    }
+    if (-not $inlines.FirstInline -and $view.Document.Blocks.Count -gt 1) { [void]$view.Document.Blocks.Remove($view.Paragraph) }
+    $paragraph = New-Object Windows.Documents.Paragraph
+    if ($Card) {
+        $paragraph.Margin = '0,6,0,10'
+        $paragraph.Padding = '12,8'
+        $paragraph.BorderThickness = '1'
+        $paragraph.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'OutCardLine')
+        $paragraph.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'OutCard')
+    }
+    else { $paragraph.Margin = '0' }
+    $view.Document.Blocks.Add($paragraph)
+    $view.Paragraph = $paragraph
+}
+
 function Copy-OutputState([hashtable]$State) { $copy = @{}; foreach ($key in $State.Keys) { $copy[$key] = $State[$key] }; $copy }
 
 function Clear-OutputView {
@@ -1199,23 +1322,45 @@ function Clear-OutputView {
     $paragraph.Margin = '0'
     $document.Blocks.Add($paragraph)
     $jobsUi.Output.Document = $document
-    $script:outputView = @{ Paragraph = $paragraph; Rest = ''; Pending = @(); State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
+    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
 }
 
 # 進捗ウィンドウに出力を足す。行の種類は行が届ききってから決まるので、途中までの行は仮に置いて、次に届いたら置き直す
 function Add-OutputText([string]$Text) {
     $view = $script:outputView
     $inlines = $view.Paragraph.Inlines
-    foreach ($inline in $view.Pending) { [void]$inlines.Remove($inline) }
+    foreach ($inline in @($view.Pending) + @($view.TableInlines)) { [void]$inlines.Remove($inline) }
+    $view.TableInlines = @()
     $lines = ($view.Rest + $Text).Replace("`r`n", "`n").Replace("`r", "`n").Split("`n")
     # 色の指定がなく、種類が同じ行は、まとめて 1 つの Run にする（行ごとに作ると、長い出力の表示に何秒もかかる）
     $group = New-Object Text.StringBuilder
     $groupKind = $null
     for ($i = 0; $i -lt $lines.Count - 1; $i++) {
         $line = $lines[$i]
+        # 回答の始まりと終わりで、白い枠の段落に切り替える
+        if ($line -eq $AnswerStart -or $line -eq $AnswerEnd) {
+            if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear(); $groupKind = $null }
+            if ($view.Table.Count) { foreach ($inline in @(New-MarkdownTable $view.Table)) { $inlines.Add($inline) }; $view.Table.Clear() }
+            Switch-OutputParagraph ($line -eq $AnswerStart)
+            $inlines = $view.Paragraph.Inlines
+            continue
+        }
         $simple = -not $line.Contains([char]27) -and -not $view.State.Color -and -not $view.State.Bold
         if ($simple) {
             $kind = Get-LineKind $line $view.State
+            # Markdown として整える。表は最後の行がそろうまでためる
+            $isTableRow = $kind -eq '' -and $line.TrimStart().StartsWith('|')
+            if ($isTableRow -or $view.Table.Count -or ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) -or ($kind -in '', 'Heading' -and $line -match $MarkdownPattern)) {
+                if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear(); $groupKind = $null }
+            }
+            if ($isTableRow) { $view.Table.Add($line); continue }
+            if ($view.Table.Count) { foreach ($inline in @(New-MarkdownTable $view.Table)) { $inlines.Add($inline) }; $view.Table.Clear() }
+            if ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) { continue }      # コードを囲む ``` の行は出さない
+            if ($kind -in '', 'Heading' -and $line -match $MarkdownPattern) {
+                foreach ($run in @(New-MarkdownLine $line $kind)) { $inlines.Add($run) }
+                $inlines.Add((New-Object Windows.Documents.LineBreak))
+                continue
+            }
             if ($kind -ne 'Summary') {
                 if ($null -ne $groupKind -and $kind -ne $groupKind) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear() }
                 $groupKind = $kind
@@ -1229,6 +1374,8 @@ function Add-OutputText([string]$Text) {
         $inlines.Add((New-Object Windows.Documents.LineBreak))
     }
     if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)) }
+    # まだ続くかもしれない表は、仮に並べておき、次に届いたら並べ直す
+    if ($view.Table.Count) { $view.TableInlines = @(New-MarkdownTable $view.Table); foreach ($inline in $view.TableInlines) { $inlines.Add($inline) } }
     $view.Rest = $lines[-1]
     $view.Pending = @(New-OutputLine $view.Rest (Copy-OutputState $view.State))
     foreach ($run in $view.Pending) { $inlines.Add($run) }
