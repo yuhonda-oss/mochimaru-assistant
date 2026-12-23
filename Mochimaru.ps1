@@ -57,6 +57,9 @@ $Phrases = @{
     AskDiscard         = '設定の変更を、保存せずに捨てる？', '設定の変更を保存せずに破棄しますか？'
     ToolFailed         = 'ツールが失敗したよ', 'ツールが失敗しました'
     NoToolOutput       = '（出力なし）', '（出力なし）'
+    FinalAnswer        = '最終回答', '最終回答'
+    TaskNotDone        = '完了できなかったよ', '完了できませんでした'
+    CodeBlock          = '出力 {0} 行', '出力 {0} 行'
     OutputCut          = '…（前のほうは省略したよ。全部ほしいときは「結果をコピー」を使ってね）', '…（前の部分は省略しています。全文は「結果をコピー」で取得できます）'
     Truncated          = '…(長いので省略したよ)', '…(長いため省略しました)'
     TemplateUnreadable = '定型文を読み込めなかったよ…', '定型文を読み込めませんでした。'
@@ -83,6 +86,7 @@ $Phrases = @{
     ExitLabel     = 'おわる', '終了'
 }
 $MaxOutputLength = 300000      # 1 件あたりの文字数
+$CodeOpenLines = 3            # 回答の外のコードブロックは、この行数までは開いたまま、超えたらたたむ
 $MaxShownLength = 60000        # 番号を切り替えたときに表示する文字数（色分けに時間がかかるため）
 
 $MascotScale = 0.36      # キャラクターを表示する倍率。絵は 170×164 で描いてあり、work モードのアイコン（52）と同じくらいにする
@@ -469,6 +473,8 @@ function New-InquiryJob([hashtable]$Config, [string]$Number, [string]$Prompt) {
         Streamed = @{}      # 少しずつ表示した回答の messageId
         Tools    = @{}      # 実行中のツール。toolCallId → 表示名
         LastTool = ''       # 最後に実行を始めたツールの toolCallId
+        TaskSummary = ''    # 作業完了のツールに渡された最終回答
+        LastFinal = ''      # 最後に表示した最終回答（同じものを 2 回出さない）
         Tail     = ''       # 途中で切れた色指定（次の出力とつなげる）
         Clock    = New-Object Diagnostics.Stopwatch
         Quiet    = New-Object Diagnostics.Stopwatch     # 終了してから出力が途絶えている時間
@@ -577,8 +583,9 @@ function Read-JobOutput([hashtable]$Job) {
 # 回答の始まりと終わりの目印。色の指定と同じ形なので、「結果をコピー」では取り除かれる
 $AnswerStart = "$([char]27)[2001m"
 $AnswerEnd = "$([char]27)[2002m"
+$FinalStart = "$([char]27)[2003m"       # 最終回答（Autopilot の作業完了）の始まり。終わりは $AnswerEnd
 $CopilotEventTypes = 'assistant.message_delta', 'assistant.message', 'user.message', 'tool.execution_start', 'tool.execution_complete',
-    'session.info', 'session.warning', 'session.error', 'result'
+    'session.info', 'session.warning', 'session.error', 'session.task_complete', 'result'
 
 function ConvertFrom-CopilotOutput([hashtable]$Job, [string]$Text, [bool]$Final) {
     $all = $Job.JsonRest + $Text
@@ -614,6 +621,18 @@ function Format-ToolArgument($Arguments) {
     ': ' + (ConvertTo-Json -InputObject $Arguments -Compress -Depth 8)
 }
 
+$TaskCompleteTool = '<task_complete>'      # $Job.Tools で、作業完了のツールを見分ける印
+
+# 最終回答。作業完了のイベントとツールの両方から届くことがあるので、同じ内容は 1 回だけ出す
+function Format-FinalAnswer([hashtable]$Job, [string]$Summary, [bool]$Success, [string]$Reason) {
+    if (-not $Summary.Trim() -or $Summary -eq $Job.LastFinal) { return '' }
+    $Job.LastFinal = $Summary
+    if ($Success) { return "`n$FinalStart`n$($Summary.Trim())`n$AnswerEnd`n" }
+    $note = "! $(Get-Phrase 'TaskNotDone')"
+    if ($Reason.Trim()) { $note += ": $($Reason.Trim())" }
+    "`n$note`n`n$AnswerStart`n$($Summary.Trim())`n$AnswerEnd`n"
+}
+
 function Format-CopilotEvent([hashtable]$Job, $Record) {
     $data = $Record.data
     switch ($Record.type) {
@@ -630,6 +649,12 @@ function Format-CopilotEvent([hashtable]$Job, $Record) {
         }
         'user.message' { if ($Job.Prompt) { return '' } else { return "▶ $($data.content)`n`n" } }      # もちまるが ▶ の行を出していなければ出す
         'tool.execution_start' {
+            # Autopilot の作業完了。引数の summary が最終回答なので、ツールの行としては出さない
+            if ([string]$data.toolName -eq 'task_complete') {
+                $Job.Tools[[string]$data.toolCallId] = $TaskCompleteTool
+                $Job.TaskSummary = [string]$data.arguments.summary
+                return ''
+            }
             $title = [string]$data.toolTitle
             if (-not $title) { $title = [string]$data.toolName }
             $label = "$title$(Format-ToolArgument $data.arguments)"
@@ -640,6 +665,12 @@ function Format-CopilotEvent([hashtable]$Job, $Record) {
         'tool.execution_complete' {
             # 複数のツールが同時に動いたときは、どのツールの結果かを添える
             $id = [string]$data.toolCallId
+            if ($Job.Tools[$id] -eq $TaskCompleteTool) {
+                $Job.Tools.Remove($id)
+                # 差し戻されたときは、理由の付いた session.task_complete を待つ
+                if ($data.success -eq $false) { return '' }
+                return Format-FinalAnswer $Job $Job.TaskSummary $true ''
+            }
             $head = ''
             if ($id -and $id -ne $Job.LastTool -and $Job.Tools.ContainsKey($id)) { $head = "  └ $($Job.Tools[$id])`n" }
             $Job.Tools.Remove($id)
@@ -654,6 +685,7 @@ function Format-CopilotEvent([hashtable]$Job, $Record) {
             $fence = '```'      # コードと同じ枠で表示する
             return "$head$fence`n$($content.TrimEnd())`n$fence`n`n"
         }
+        'session.task_complete' { return Format-FinalAnswer $Job ([string]$data.summary) ($data.success -ne $false) ([string]$data.reason) }
         'session.info' { return "● $($data.message)`n`n" }
         'session.warning' { return "! $($data.message)`n`n" }
         'session.error' { return "Error: $($data.message)`n`n" }
@@ -1288,8 +1320,8 @@ function New-MarkdownTable([Collections.Generic.List[string]]$Rows) {
     foreach ($line in $lines) { New-MarkdownRun $line @{ Table = $true }; New-Object Windows.Documents.LineBreak }
 }
 
-# 出力欄に新しい段落を足して、以後の出力をそこに入れる。$Card なら回答用の白い枠
-function Switch-OutputParagraph([bool]$Card) {
+# 出力欄に新しい段落を足して、以後の出力をそこに入れる。$Style が Card なら回答の白い枠、Final なら最終回答の枠
+function Switch-OutputParagraph([string]$Style) {
     $view = $script:outputView
     # 前の段落の終わりの空行は、段落の間隔と重なるので消す
     $inlines = $view.Paragraph.Inlines
@@ -1301,16 +1333,107 @@ function Switch-OutputParagraph([bool]$Card) {
     }
     if (-not $inlines.FirstInline -and $view.Document.Blocks.Count -gt 1) { [void]$view.Document.Blocks.Remove($view.Paragraph) }
     $paragraph = New-Object Windows.Documents.Paragraph
-    if ($Card) {
+    if ($Style -eq 'Card') {
         $paragraph.Margin = '0,6,0,10'
         $paragraph.Padding = '12,8'
         $paragraph.BorderThickness = '1'
         $paragraph.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'OutCardLine')
         $paragraph.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'OutCard')
     }
+    elseif ($Style -eq 'Final') {
+        # 左だけ太い強調色の線で、ふつうの回答と見分けられるようにする
+        $paragraph.Margin = '0,8,0,10'
+        $paragraph.Padding = '14,10,12,10'
+        $paragraph.BorderThickness = '5,1,1,1'
+        $paragraph.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'OutFinalLine')
+        $paragraph.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'OutFinal')
+        # 先頭に、文字のないアイコン（強調色の丸に白いチェック）を置く
+        $check = New-Object Windows.Shapes.Path
+        $check.Data = [Windows.Media.Geometry]::Parse('M 5.5,10.5 L 8.8,13.8 L 14.5,7')
+        $check.Stroke = [Windows.Media.Brushes]::White
+        $check.StrokeThickness = 2.4
+        $check.StrokeStartLineCap = 'Round'
+        $check.StrokeEndLineCap = 'Round'
+        $check.StrokeLineJoin = 'Round'
+        $badge = New-Object Windows.Controls.Border
+        $badge.Width = 20
+        $badge.Height = 20
+        $badge.CornerRadius = '10'
+        $badge.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'OutFinalLine')
+        $badge.ToolTip = Get-Phrase 'FinalAnswer'
+        $badge.Child = $check
+        $icon = New-Object Windows.Documents.InlineUIContainer $badge
+        $icon.BaselineAlignment = 'Center'
+        $paragraph.Inlines.Add($icon)
+        $paragraph.Inlines.Add((New-Object Windows.Documents.LineBreak))
+        $paragraph.Inlines.Add((New-Object Windows.Documents.LineBreak))
+    }
     else { $paragraph.Margin = '0' }
     $view.Document.Blocks.Add($paragraph)
     $view.Paragraph = $paragraph
+    $view.InCard = [bool]$Style
+}
+
+# ---- コードブロックの折りたたみ ----
+# 回答の外のコードブロックは、見出し（クリックで開閉）と中身に分け、中身は開いているときだけ出力欄に入れる
+
+function Open-CodeBlock {
+    $inlines = $script:outputView.Paragraph.Inlines
+    $link = New-Object Windows.Documents.Hyperlink
+    $link.TextDecorations = $null
+    $link.Cursor = 'Hand'
+    $link.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'OutMuted')
+    $head = New-Object Windows.Documents.Run
+    $link.Inlines.Add($head)
+    $run = New-OutputRun '' 'Code' @{}
+    $span = New-Object Windows.Documents.Span
+    $span.Inlines.Add($run)
+    $break = New-Object Windows.Documents.LineBreak
+    $block = @{ Link = $link; Head = $head; Span = $span; Run = $run; Break = $break; Inlines = $inlines; Text = (New-Object Text.StringBuilder); Lines = 0; First = ''; Shown = $false; Touched = $false }
+    $link.Tag = $block
+    $link.add_Click({ Switch-CodeBlock $this.Tag })
+    $inlines.Add($link)
+    $inlines.Add($break)
+    $script:outputView.Code = $block
+    Show-CodeBlock $block $true
+}
+
+function Add-CodeLine([string]$Line) {
+    $block = $script:outputView.Code
+    if ($block.Lines -eq 0) { $block.First = $Line.Trim() }
+    $block.Lines++
+    [void]$block.Text.Append($Line).Append("`n")
+    # 長くなったらたたむ。開け閉めした後は、その人の操作に任せる
+    if ($block.Lines -gt $CodeOpenLines -and $block.Shown -and -not $block.Touched) { Show-CodeBlock $block $false }
+}
+
+function Close-CodeBlock {
+    Update-CodeBlock $script:outputView.Code
+    $script:outputView.Code = $null
+}
+
+# ためた中身と見出しを画面に反映する（行ごとに Run を作り直すと遅いので、まとめて）
+function Update-CodeBlock([hashtable]$Block) {
+    if ($Block.Run.Text.Length -ne $Block.Text.Length) { $Block.Run.Text = $Block.Text.ToString() }
+    $label = Get-Phrase 'CodeBlock' $Block.Lines
+    if ($Block.Shown) { $Block.Head.Text = "▼ $label" }
+    else {
+        $preview = $Block.First
+        if ($preview.Length -gt 60) { $preview = $preview.Substring(0, 60) + '…' }
+        $Block.Head.Text = "▶ $label  $preview"
+    }
+}
+
+function Show-CodeBlock([hashtable]$Block, [bool]$Shown) {
+    if ($Block.Shown -eq $Shown) { return }
+    if ($Shown) { $Block.Inlines.InsertAfter($Block.Break, $Block.Span) } else { [void]$Block.Inlines.Remove($Block.Span) }
+    $Block.Shown = $Shown
+    Update-CodeBlock $Block
+}
+
+function Switch-CodeBlock([hashtable]$Block) {
+    $Block.Touched = $true
+    Show-CodeBlock $Block (-not $Block.Shown)
 }
 
 function Copy-OutputState([hashtable]$State) { $copy = @{}; foreach ($key in $State.Keys) { $copy[$key] = $State[$key] }; $copy }
@@ -1322,7 +1445,7 @@ function Clear-OutputView {
     $paragraph.Margin = '0'
     $document.Blocks.Add($paragraph)
     $jobsUi.Output.Document = $document
-    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
+    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
 }
 
 # 進捗ウィンドウに出力を足す。行の種類は行が届ききってから決まるので、途中までの行は仮に置いて、次に届いたら置き直す
@@ -1338,11 +1461,19 @@ function Add-OutputText([string]$Text) {
     for ($i = 0; $i -lt $lines.Count - 1; $i++) {
         $line = $lines[$i]
         # 回答の始まりと終わりで、白い枠の段落に切り替える
-        if ($line -eq $AnswerStart -or $line -eq $AnswerEnd) {
+        if ($line -eq $AnswerStart -or $line -eq $AnswerEnd -or $line -eq $FinalStart) {
             if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear(); $groupKind = $null }
             if ($view.Table.Count) { foreach ($inline in @(New-MarkdownTable $view.Table)) { $inlines.Add($inline) }; $view.Table.Clear() }
-            Switch-OutputParagraph ($line -eq $AnswerStart)
+            if ($view.Code) { Close-CodeBlock; $view.State.Fence = $false }
+            if ($line -eq $AnswerStart) { $style = 'Card' } elseif ($line -eq $FinalStart) { $style = 'Final' } else { $style = '' }
+            Switch-OutputParagraph $style
             $inlines = $view.Paragraph.Inlines
+            continue
+        }
+        # 回答の外のコードブロック（ツールの結果など）は、たためるよう別にためる
+        if ($view.Code) {
+            if ((Remove-ColorCode $line).TrimStart().StartsWith('```')) { $view.State.Fence = $false; Close-CodeBlock }
+            else { Add-CodeLine (Remove-ColorCode $line) }
             continue
         }
         $simple = -not $line.Contains([char]27) -and -not $view.State.Color -and -not $view.State.Bold
@@ -1355,7 +1486,10 @@ function Add-OutputText([string]$Text) {
             }
             if ($isTableRow) { $view.Table.Add($line); continue }
             if ($view.Table.Count) { foreach ($inline in @(New-MarkdownTable $view.Table)) { $inlines.Add($inline) }; $view.Table.Clear() }
-            if ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) { continue }      # コードを囲む ``` の行は出さない
+            if ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) {
+                if ($view.State.Fence -and -not $view.InCard) { Open-CodeBlock }       # 始まりの ```（Get-LineKind が Fence を立てた）
+                continue        # コードを囲む ``` の行は出さない
+            }
             if ($kind -in '', 'Heading' -and $line -match $MarkdownPattern) {
                 foreach ($run in @(New-MarkdownLine $line $kind)) { $inlines.Add($run) }
                 $inlines.Add((New-Object Windows.Documents.LineBreak))
@@ -1376,8 +1510,11 @@ function Add-OutputText([string]$Text) {
     if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)) }
     # まだ続くかもしれない表は、仮に並べておき、次に届いたら並べ直す
     if ($view.Table.Count) { $view.TableInlines = @(New-MarkdownTable $view.Table); foreach ($inline in $view.TableInlines) { $inlines.Add($inline) } }
+    if ($view.Code) { Update-CodeBlock $view.Code }
     $view.Rest = $lines[-1]
-    $view.Pending = @(New-OutputLine $view.Rest (Copy-OutputState $view.State))
+    # 途中までの行は仮に置く。たたむコードブロックの中なら、行がそろってから入れる
+    if ($view.Code) { $view.Pending = @() }
+    else { $view.Pending = @(New-OutputLine $view.Rest (Copy-OutputState $view.State)) }
     foreach ($run in $view.Pending) { $inlines.Add($run) }
 }
 

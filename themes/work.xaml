@@ -30,5 +30,7 @@
   <SolidColorBrush x:Key="OutHeading" Color="#1F2933"/>
   <SolidColorBrush x:Key="OutCard" Color="#FFFFFF"/>      <!-- Copilot の回答を囲む枠 -->
   <SolidColorBrush x:Key="OutCardLine" Color="#C9D1DA"/>
+  <SolidColorBrush x:Key="OutFinal" Color="#FFFFFF"/>     <!-- 最終回答（Autopilot の作業完了）の枠 -->
+  <SolidColorBrush x:Key="OutFinalLine" Color="#2F6FB3"/>
   <SolidColorBrush x:Key="OutCodeBack" Color="#E3E8EE"/>
 </ResourceDictionary>
