@@ -118,6 +118,7 @@ function ask {
     }
     if ($Prompt) { $options += '--interactive', $Prompt }       # 再開だけのときは付けない
     if ($env:MOCHIMARU_SESSION_ID) { $options += '--output-format=json' }      # もちまるが全文を読みやすく表示する
+    if ($env:MOCHIMARU_USAGE_FILE) { $options += "--usage-output-file=$env:MOCHIMARU_USAGE_FILE" }     # 使用量を、もちまるの進捗ウィンドウに出す
     copilot @options @Rest
 }
 ```
@@ -136,6 +137,7 @@ function ask {
 
 - `{session}` は会話の ID、`{prompt}` は入力した文章に置き換わります。
 - **出力の全文を見るには**: Copilot CLI は、画面なしで動くとファイルの中身やコマンドの結果を「`2 lines …`」のように省略します。上の例のように、もちまるから呼ばれたとき（環境変数 `MOCHIMARU_SESSION_ID` があるとき）だけ `--output-format=json` を付けると、省略されない全文が届きます。もちまるは、それを回答・ツールの実行・結果に分けて色付きで表示します。「ターミナルでひらく」では付かないので、ターミナルの表示は変わりません。
+- **モデルと使用量を見るには**: JSON モードのとき、進捗ウィンドウのタイトルの下に、使っているモデル（Auto のときは選ばれたモデル）を出します。上の例のように、環境変数 `MOCHIMARU_USAGE_FILE` があるときに `--usage-output-file` を付けると、実行が終わったあとに AI クレジットとトークン数も出します。コンテキストの上限に対する割合は、画面なしの出力には含まれないため出せません。目安として、最後の呼び出しの入力トークン数を出します。
 - 実行する場所は、最初に `copilot` を呼んだときのフォルダーです。スクリプトの中で `cd` していても、番号ごとに覚えて同じ場所で続けます。覚えられるのは、`command` でプロファイルの関数を呼ぶ場合だけです。それ以外や、スクリプトが別の PowerShell を起動してから `cd` する場合は、ユーザーフォルダーなど別の場所になることがあります。
 - Windows Terminal が入っていれば、番号を名前にしたタブで開きます。入っていなければ、`powershellPath` の PowerShell を新しいウィンドウで開きます。
 - 追加のプロンプトを送る前に、その会話を開いているターミナルを閉じてください。開いたままだと、Copilot CLI が `SessionInUseError` で止めます。

@@ -487,6 +487,9 @@ function New-InquiryJob([hashtable]$Config, [string]$Number, [string]$Prompt) {
         LastFinal = ''      # 最後に表示した最終回答（同じものを 2 回出さない）
         Launcher = $false  # Write-Host の行をまとめている途中
         LastChar = ''       # 最後に受け取った文字（Write-Host の行を新しい行から始めるため）
+        Model    = @{}      # 使っているモデルの情報（Id・Name・Auto・Reason・Effort・Tier）
+        Usage    = $null    # 最後の実行の使用量（Copilot CLI の --usage-output-file から読む）
+        UsageFile = Join-Path ([IO.Path]::GetTempPath()) "mochimaru-usage-$([guid]::NewGuid()).json"
         Command  = (Get-CommandLabel $Config.command $Config.scriptPath)       # 「起動しています」に出す名前
         Tail     = ''       # 途中で切れた色指定（次の出力とつなげる）
         Clock    = New-Object Diagnostics.Stopwatch
@@ -546,6 +549,8 @@ function Start-InquiryJob([hashtable]$Job) {
     $info.EnvironmentVariables['MOCHIMARU_PROMPT'] = $Job.Prompt
     $info.EnvironmentVariables['MOCHIMARU_WATCH'] = $Job.Watch
     $info.EnvironmentVariables['MOCHIMARU_FOLDER_FILE'] = $Job.HomeFile
+    $info.EnvironmentVariables['MOCHIMARU_USAGE_FILE'] = $Job.UsageFile        # Copilot CLI の --usage-output-file に渡してもらう
+    try { [IO.File]::Delete($Job.UsageFile) } catch { }      # 前の実行の分を読まないように
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = $Job.Encoding
@@ -602,7 +607,7 @@ $LauncherFence = '`````'      # Write-Host の行を囲む印。案内の中に 
 $LauncherMark = "$([char]27)[2004m"     # Write-Host の行の先頭（Invoke-ProfileCommand.ps1 が付ける）
 $FinalStart = "$([char]27)[2003m"       # 最終回答（Autopilot の作業完了）の始まり。終わりは $AnswerEnd
 $CopilotEventTypes = 'assistant.message_delta', 'assistant.message', 'user.message', 'tool.execution_start', 'tool.execution_complete',
-    'session.info', 'session.warning', 'session.error', 'session.task_complete', 'result'
+    'session.info', 'session.warning', 'session.error', 'session.task_complete', 'session.model_change', 'session.auto_mode_resolved', 'result'
 
 function ConvertFrom-CopilotOutput([hashtable]$Job, [string]$Text, [bool]$Final) {
     $all = $Job.JsonRest + $Text
@@ -725,6 +730,18 @@ function Format-CopilotEvent([hashtable]$Job, $Record) {
             $fence = Get-Fence $content      # コードと同じ枠で表示する。中身の ``` で途中で閉じないよう、それより長い印にする
             return "$head$fence`n$($content.TrimEnd())`n$fence`n`n"
         }
+        'session.model_change' {
+            if ([string]$data.newModel -eq 'auto') { $Job.Model.Auto = $true }
+            elseif ($data.newModel) { $Job.Model.Id = [string]$data.newModel; $Job.Model.Auto = $false; $Job.Model.Name = '' }
+            if ($data.reasoningEffort) { $Job.Model.Effort = [string]$data.reasoningEffort }
+            if ($data.contextTier) { $Job.Model.Tier = [string]$data.contextTier }
+            return ''
+        }
+        'session.auto_mode_resolved' {
+            if ($data.chosenModel -and [string]$data.chosenModel -ne $Job.Model.Id) { $Job.Model.Id = [string]$data.chosenModel; $Job.Model.Name = '' }
+            if ($data.selectionReason) { $Job.Model.Reason = [string]$data.selectionReason }
+            return ''
+        }
         'session.task_complete' { return Format-FinalAnswer $Job ([string]$data.summary) ($data.success -ne $false) ([string]$data.reason) }
         'session.info' { return "● $($data.message)`n`n" }
         'session.warning' { return "! $($data.message)`n`n" }
@@ -803,6 +820,7 @@ function Complete-Job([hashtable]$Job) {
         }
     }
     catch { }       # 読めなければ、前にわかっていた場所のまま
+    Read-JobUsage $Job
     $exitCode = ''
     if ($Job.Process) { $exitCode = $Job.Process.ExitCode }
     if ($Job.State -eq 'run') { if ($exitCode -eq 0) { $Job.State = 'done' } else { $Job.State = 'fail' } }
@@ -1638,6 +1656,61 @@ function Clear-OutputView {
     $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; Prompt = (New-Object Text.StringBuilder); SkipBlank = $false; ChatRows = (New-Object Collections.Generic.List[object]); State = @{ Fence = $false; FenceLen = 3; Edge = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
 }
 
+# ---- モデルと使用量 ----
+
+# 実行が終わったら、Copilot CLI が書き出した使用量を読む（書き出していなければ何もしない）
+function Read-JobUsage([hashtable]$Job) {
+    try {
+        if (-not [IO.File]::Exists($Job.UsageFile)) { return }
+        $data = [IO.File]::ReadAllText($Job.UsageFile) | ConvertFrom-Json
+        [IO.File]::Delete($Job.UsageFile)
+    }
+    catch { return }
+    $details = $data.tokenDetails
+    $Job.Usage = @{
+        Credits   = [double]$data.totalNanoAiu / 1e9
+        Input     = [double]$details.input.tokenCount + [double]$details.cache_read.tokenCount + [double]$details.cache_write.tokenCount
+        Cached    = [double]$details.cache_read.tokenCount
+        Output    = [double]$details.output.tokenCount
+        LastInput = [double]$data.lastCallInputTokens
+        Requests  = $data.totalPremiumRequestCost
+    }
+    if ($data.currentModel) { $Job.Model.Id = [string]$data.currentModel }
+    $named = @($data.providerModelMetrics | Where-Object { $_.modelId -eq $Job.Model.Id -and $_.modelDisplayName }) | Select-Object -First 1
+    if ($named) { $Job.Model.Name = [string]$named.modelDisplayName }
+}
+
+# トークン数を短く（18146 → 18.1k）
+function Format-TokenCount([double]$Count) {
+    if ($Count -ge 1000000) { return '{0:0.0}M' -f ($Count / 1000000) }
+    if ($Count -ge 1000) { return '{0:0.0}k' -f ($Count / 1000) }
+    '{0:0}' -f $Count
+}
+
+# 進捗ウィンドウのタイトルの下に出す 1 行と、マウスを重ねたときの説明
+function Get-JobInfo([hashtable]$Job) {
+    $parts = @()
+    $model = $Job.Model
+    if ($model.Name) { $name = $model.Name } else { $name = $model.Id }
+    if ($name) { if ($model.Auto) { $parts += "$name（Auto）" } else { $parts += $name } }
+    if ($model.Effort) { $parts += "推論 $($model.Effort)" }
+    if ($model.Tier) { $parts += $model.Tier }
+    $usage = $Job.Usage
+    if ($usage) {
+        $parts += 'AI クレジット {0:0.00}' -f $usage.Credits
+        $parts += "入力 $(Format-TokenCount $usage.Input) / 出力 $(Format-TokenCount $usage.Output)"
+        if ($usage.LastInput) { $parts += "直近の入力 $(Format-TokenCount $usage.LastInput) トークン" }
+    }
+    $tip = @()
+    if ($model.Reason) { $tip += $model.Reason }
+    if ($usage) {
+        $tip += '入力 {0:N0} トークン（うちキャッシュ {1:N0}）/ 出力 {2:N0} トークン' -f $usage.Input, $usage.Cached, $usage.Output
+        if ($usage.LastInput) { $tip += '最後の呼び出しの入力: {0:N0} トークン（いまのコンテキストの大きさの目安）' -f $usage.LastInput }
+        $tip += '使用量は、最後の実行の分です。'
+    }
+    @{ Text = ($parts -join ' ・ '); Tip = ($tip -join "`n") }
+}
+
 # 進捗ウィンドウに出力を足す。行の種類は行が届ききってから決まるので、途中までの行は仮に置いて、次に届いたら置き直す
 function Add-OutputText([string]$Text) {
     $view = $script:outputView
@@ -1767,6 +1840,13 @@ function Update-JobView {
     $selected = Get-SelectedJob
     if ($selected) { $title = "$($selected.Label)  $($selected.Row.Look)" } else { $title = Get-Phrase 'NoJob' }
     if ($jobsUi.Title.Text -ne $title) { $jobsUi.Title.Text = $title }
+    $info = @{ Text = ''; Tip = '' }
+    if ($selected) { $info = Get-JobInfo $selected }
+    if ($jobsUi.JobInfo.Text -ne $info.Text) {
+        $jobsUi.JobInfo.Text = $info.Text
+        $jobsUi.JobInfo.ToolTip = $(if ($info.Tip) { $info.Tip } else { $null })
+        if ($info.Text) { $jobsUi.JobInfo.Visibility = 'Visible' } else { $jobsUi.JobInfo.Visibility = 'Collapsed' }
+    }
     $active = $null -ne $selected -and (Test-ActiveJob $selected)
     $jobsUi.StopButton.IsEnabled = $active
     $jobsUi.RetryButton.IsEnabled = $null -ne $selected -and -not $active
@@ -2165,7 +2245,7 @@ function Exit-Assistant {
         foreach ($state in 'wait', 'run') {
             foreach ($job in @($script:jobs | Where-Object { $_.State -eq $state })) { Stop-InquiryJob $job 'cancel' }
         }
-        foreach ($job in $script:jobs) { try { [IO.File]::Delete($job.HomeFile) } catch { } }
+        foreach ($job in $script:jobs) { foreach ($path in $job.HomeFile, $job.UsageFile) { try { [IO.File]::Delete($path) } catch { } } }
     }
     Complete-TemplateEdit
     [Windows.Application]::Current.Shutdown()
@@ -2183,7 +2263,7 @@ $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Pa
 $jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $jobsUi = @{}
 foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton',
-    'TerminalButton', 'FollowTemplateButton', 'ChatToggle', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
+    'TerminalButton', 'FollowTemplateButton', 'ChatToggle', 'JobInfo', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
