@@ -1875,6 +1875,7 @@ function Save-Character {
 function Restore-Character {
     $saved = @()
     try { if (Test-Path -LiteralPath $CharacterPath) { $saved = [IO.File]::ReadAllLines($CharacterPath) } } catch { }
+    if ($saved.Count -and $saved[0] -eq '2-zenmaimai') { $saved = @('2-hayate') + @($saved | Select-Object -Skip 1); $saved[1] = '' }      # 引退したキャラクターを選んでいた人は、後を継いだキャラクターにする
     Set-Character $saved[0] $saved[1]
     if ($saved[2] -eq 'work') { Set-Character $workLook.Id }
 }
