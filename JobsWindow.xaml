@@ -90,6 +90,8 @@
               FontSize="12" Margin="8,4,0,0" Content="もう一度"/>
       <Button x:Name="CopyButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
               FontSize="12" Margin="8,4,0,0" Content="結果をコピー"/>
+      <Button x:Name="FolderButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
+              FontSize="12" Margin="8,4,0,0" Content="フォルダーをひらく"/>
       <Button x:Name="TerminalButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
               FontSize="12" Margin="8,4,0,0" Visibility="Collapsed" Content="ターミナルでひらく"/>
     </WrapPanel>
