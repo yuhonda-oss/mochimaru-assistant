@@ -57,6 +57,7 @@ $Phrases = @{
     AskDiscard         = '設定の変更を、保存せずに捨てる？', '設定の変更を保存せずに破棄しますか？'
     ToolFailed         = 'ツールが失敗したよ', 'ツールが失敗しました'
     NoToolOutput       = '（出力なし）', '（出力なし）'
+    CodeBlock          = '出力 {0} 行', '出力 {0} 行'
     OutputCut          = '…（前のほうは省略したよ。全部ほしいときは「結果をコピー」を使ってね）', '…（前の部分は省略しています。全文は「結果をコピー」で取得できます）'
     Truncated          = '…(長いので省略したよ)', '…(長いため省略しました)'
     TemplateUnreadable = '定型文を読み込めなかったよ…', '定型文を読み込めませんでした。'
@@ -83,6 +84,7 @@ $Phrases = @{
     ExitLabel     = 'おわる', '終了'
 }
 $MaxOutputLength = 300000      # 1 件あたりの文字数
+$CodeOpenLines = 3            # 回答の外のコードブロックは、この行数までは開いたまま、超えたらたたむ
 $MaxShownLength = 60000        # 番号を切り替えたときに表示する文字数（色分けに時間がかかるため）
 
 $MascotScale = 0.36      # キャラクターを表示する倍率。絵は 170×164 で描いてあり、work モードのアイコン（52）と同じくらいにする
@@ -1311,6 +1313,69 @@ function Switch-OutputParagraph([bool]$Card) {
     else { $paragraph.Margin = '0' }
     $view.Document.Blocks.Add($paragraph)
     $view.Paragraph = $paragraph
+    $view.InCard = $Card
+}
+
+# ---- コードブロックの折りたたみ ----
+# 回答の外のコードブロックは、見出し（クリックで開閉）と中身に分け、中身は開いているときだけ出力欄に入れる
+
+function Open-CodeBlock {
+    $inlines = $script:outputView.Paragraph.Inlines
+    $link = New-Object Windows.Documents.Hyperlink
+    $link.TextDecorations = $null
+    $link.Cursor = 'Hand'
+    $link.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'OutMuted')
+    $head = New-Object Windows.Documents.Run
+    $link.Inlines.Add($head)
+    $run = New-OutputRun '' 'Code' @{}
+    $span = New-Object Windows.Documents.Span
+    $span.Inlines.Add($run)
+    $break = New-Object Windows.Documents.LineBreak
+    $block = @{ Link = $link; Head = $head; Span = $span; Run = $run; Break = $break; Inlines = $inlines; Text = (New-Object Text.StringBuilder); Lines = 0; First = ''; Shown = $false; Touched = $false }
+    $link.Tag = $block
+    $link.add_Click({ Switch-CodeBlock $this.Tag })
+    $inlines.Add($link)
+    $inlines.Add($break)
+    $script:outputView.Code = $block
+    Show-CodeBlock $block $true
+}
+
+function Add-CodeLine([string]$Line) {
+    $block = $script:outputView.Code
+    if ($block.Lines -eq 0) { $block.First = $Line.Trim() }
+    $block.Lines++
+    [void]$block.Text.Append($Line).Append("`n")
+    # 長くなったらたたむ。開け閉めした後は、その人の操作に任せる
+    if ($block.Lines -gt $CodeOpenLines -and $block.Shown -and -not $block.Touched) { Show-CodeBlock $block $false }
+}
+
+function Close-CodeBlock {
+    Update-CodeBlock $script:outputView.Code
+    $script:outputView.Code = $null
+}
+
+# ためた中身と見出しを画面に反映する（行ごとに Run を作り直すと遅いので、まとめて）
+function Update-CodeBlock([hashtable]$Block) {
+    if ($Block.Run.Text.Length -ne $Block.Text.Length) { $Block.Run.Text = $Block.Text.ToString() }
+    $label = Get-Phrase 'CodeBlock' $Block.Lines
+    if ($Block.Shown) { $Block.Head.Text = "▼ $label" }
+    else {
+        $preview = $Block.First
+        if ($preview.Length -gt 60) { $preview = $preview.Substring(0, 60) + '…' }
+        $Block.Head.Text = "▶ $label  $preview"
+    }
+}
+
+function Show-CodeBlock([hashtable]$Block, [bool]$Shown) {
+    if ($Block.Shown -eq $Shown) { return }
+    if ($Shown) { $Block.Inlines.InsertAfter($Block.Break, $Block.Span) } else { [void]$Block.Inlines.Remove($Block.Span) }
+    $Block.Shown = $Shown
+    Update-CodeBlock $Block
+}
+
+function Switch-CodeBlock([hashtable]$Block) {
+    $Block.Touched = $true
+    Show-CodeBlock $Block (-not $Block.Shown)
 }
 
 function Copy-OutputState([hashtable]$State) { $copy = @{}; foreach ($key in $State.Keys) { $copy[$key] = $State[$key] }; $copy }
@@ -1322,7 +1387,7 @@ function Clear-OutputView {
     $paragraph.Margin = '0'
     $document.Blocks.Add($paragraph)
     $jobsUi.Output.Document = $document
-    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
+    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
 }
 
 # 進捗ウィンドウに出力を足す。行の種類は行が届ききってから決まるので、途中までの行は仮に置いて、次に届いたら置き直す
@@ -1341,8 +1406,15 @@ function Add-OutputText([string]$Text) {
         if ($line -eq $AnswerStart -or $line -eq $AnswerEnd) {
             if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear(); $groupKind = $null }
             if ($view.Table.Count) { foreach ($inline in @(New-MarkdownTable $view.Table)) { $inlines.Add($inline) }; $view.Table.Clear() }
+            if ($view.Code) { Close-CodeBlock; $view.State.Fence = $false }
             Switch-OutputParagraph ($line -eq $AnswerStart)
             $inlines = $view.Paragraph.Inlines
+            continue
+        }
+        # 回答の外のコードブロック（ツールの結果など）は、たためるよう別にためる
+        if ($view.Code) {
+            if ((Remove-ColorCode $line).TrimStart().StartsWith('```')) { $view.State.Fence = $false; Close-CodeBlock }
+            else { Add-CodeLine (Remove-ColorCode $line) }
             continue
         }
         $simple = -not $line.Contains([char]27) -and -not $view.State.Color -and -not $view.State.Bold
@@ -1355,7 +1427,10 @@ function Add-OutputText([string]$Text) {
             }
             if ($isTableRow) { $view.Table.Add($line); continue }
             if ($view.Table.Count) { foreach ($inline in @(New-MarkdownTable $view.Table)) { $inlines.Add($inline) }; $view.Table.Clear() }
-            if ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) { continue }      # コードを囲む ``` の行は出さない
+            if ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) {
+                if ($view.State.Fence -and -not $view.InCard) { Open-CodeBlock }       # 始まりの ```（Get-LineKind が Fence を立てた）
+                continue        # コードを囲む ``` の行は出さない
+            }
             if ($kind -in '', 'Heading' -and $line -match $MarkdownPattern) {
                 foreach ($run in @(New-MarkdownLine $line $kind)) { $inlines.Add($run) }
                 $inlines.Add((New-Object Windows.Documents.LineBreak))
@@ -1376,8 +1451,11 @@ function Add-OutputText([string]$Text) {
     if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)) }
     # まだ続くかもしれない表は、仮に並べておき、次に届いたら並べ直す
     if ($view.Table.Count) { $view.TableInlines = @(New-MarkdownTable $view.Table); foreach ($inline in $view.TableInlines) { $inlines.Add($inline) } }
+    if ($view.Code) { Update-CodeBlock $view.Code }
     $view.Rest = $lines[-1]
-    $view.Pending = @(New-OutputLine $view.Rest (Copy-OutputState $view.State))
+    # 途中までの行は仮に置く。たたむコードブロックの中なら、行がそろってから入れる
+    if ($view.Code) { $view.Pending = @() }
+    else { $view.Pending = @(New-OutputLine $view.Rest (Copy-OutputState $view.State)) }
     foreach ($run in $view.Pending) { $inlines.Add($run) }
 }
 
