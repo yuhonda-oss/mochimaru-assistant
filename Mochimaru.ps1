@@ -76,6 +76,7 @@ $Phrases = @{
     Tip           = 'クリック: 吹き出し / ドラッグ: 移動 / 右クリック: メニュー', 'クリック: 入力欄 / ドラッグ: 移動 / 右クリック: メニュー'
     RunLabel      = 'おねがい', '実行'
     PromptHint    = 'プロンプト（なくてもOK）', 'プロンプト（任意）'
+    FolderLabel   = 'フォルダーをひらく', 'フォルダーを開く'
     SendLabel     = '送る', '送信'
     ClearLabel    = '終わったものを片づける', '終了した処理を消去'
     NoJob         = '番号を渡すと、ここに進捗が出るよ。', '番号を実行すると、ここに進捗が表示されます。'
@@ -955,6 +956,28 @@ function Open-Terminal {
     }
     catch { Show-JobError $_ }
     finally { $env:PSModulePath = $modulePath }
+}
+
+# その番号の作業フォルダー。Copilot を呼んだときのフォルダーがわかればそれ（処理中は、呼び出し役が書いたファイルから読む）。
+# わからなければ、コマンドを動かしたフォルダー
+function Get-JobFolder([hashtable]$Job) {
+    if ($Job.Home) { return $Job.Home }
+    try { if ([IO.File]::Exists($Job.HomeFile)) { $folder = [IO.File]::ReadAllText($Job.HomeFile); if ($folder) { return $folder } } } catch { }
+    $Job.Folder
+}
+
+function Open-JobFolder {
+    $job = Get-SelectedJob
+    if (-not $job -or -not $job.Started) { return }
+    try {
+        $folder = Get-JobFolder $job
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) { throw (Get-Phrase 'NoFolder' $folder) }
+        # Start-Process は [ ] を含むフォルダーを扱えないことがあるので、エクスプローラーに直接渡す
+        $info = New-Object Diagnostics.ProcessStartInfo (Join-Path $env:SystemRoot 'explorer.exe'), (ConvertTo-QuotedArgument $folder)
+        $info.UseShellExecute = $true
+        [void][Diagnostics.Process]::Start($info)
+    }
+    catch { Show-JobError $_ }
 }
 
 function Show-JobError($ErrorRecord) {
@@ -1917,6 +1940,9 @@ function Update-JobView {
     $jobsUi.StopButton.IsEnabled = $active
     $jobsUi.RetryButton.IsEnabled = $null -ne $selected -and -not $active
     $jobsUi.CopyButton.IsEnabled = $null -ne $selected
+    $jobsUi.FolderButton.IsEnabled = $null -ne $selected -and $selected.Started
+    if ($jobsUi.FolderButton.IsEnabled) { $tip = Get-JobFolder $selected } else { $tip = $null }
+    if ($jobsUi.FolderButton.ToolTip -ne $tip) { $jobsUi.FolderButton.ToolTip = $tip }
     $canFollow = $null -ne $selected -and $selected.Started -and -not $active
     $jobsUi.SendButton.IsEnabled = $canFollow
     $jobsUi.TerminalButton.IsEnabled = $canFollow
@@ -2176,6 +2202,7 @@ function Set-Theme([string]$Name) {
     $ui.RunButton.Content = Get-Phrase 'RunLabel'
     $ui.PromptHint.Text = Get-Phrase 'PromptHint'
     $jobsUi.SendButton.Content = Get-Phrase 'SendLabel'
+    $jobsUi.FolderButton.Content = Get-Phrase 'FolderLabel'
     $jobsUi.ClearButton.Content = Get-Phrase 'ClearLabel'
     $exitItem.Text = Get-Phrase 'ExitLabel'
     Update-JobView
@@ -2329,7 +2356,7 @@ $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Pa
 $jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $jobsUi = @{}
 foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton',
-    'TerminalButton', 'FollowTemplateButton', 'ChatToggle', 'JobInfo', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
+    'TerminalButton', 'FolderButton', 'FollowTemplateButton', 'ChatToggle', 'JobInfo', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
@@ -2416,6 +2443,7 @@ $jobsUi.RetryButton.add_Click({
 $jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Remove-ColorCode (Get-SelectedJob).Output.ToString()).Trim() $jobsUi.CopyButton })
 $jobsUi.ClearButton.add_Click({ Clear-EndedJob })
 $jobsUi.TerminalButton.add_Click({ Open-Terminal })
+$jobsUi.FolderButton.add_Click({ Open-JobFolder })
 $jobsUi.ChatToggle.IsChecked = $script:chatLayout
 $jobsUi.ChatToggle.add_Click({ Switch-Layout })
 # 大きさが変わった直後は ViewportWidth がまだ古いので、描き直しの後に合わせる
