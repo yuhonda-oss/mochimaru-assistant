@@ -55,6 +55,7 @@ $Phrases = @{
     WarnSession        = '注意: 会話を続ける引数に {{session}} がないので、どの会話の続きかが伝わらないよ。', '注意: 会話を続ける引数に {{session}} がないため、どの会話の続きかが伝わりません。'
     WarnPrompt         = '注意: 追加のプロンプトの引数に {{prompt}} がないので、入力した文章が渡らないよ。', '注意: 追加のプロンプトの引数に {{prompt}} がないため、入力した文章が渡りません。'
     AskDiscard         = '設定の変更を、保存せずに捨てる？', '設定の変更を保存せずに破棄しますか？'
+    OutputCut          = '…（前のほうは省略したよ。全部ほしいときは「結果をコピー」を使ってね）', '…（前の部分は省略しています。全文は「結果をコピー」で取得できます）'
     Truncated          = '…(長いので省略したよ)', '…(長いため省略しました)'
     TemplateUnreadable = '定型文を読み込めなかったよ…', '定型文を読み込めませんでした。'
     TemplateKept       = "元のファイルはここに残したよ。`n{0}", "元のファイルは次の場所に残してあります。`n{0}"
@@ -80,6 +81,7 @@ $Phrases = @{
     ExitLabel     = 'おわる', '終了'
 }
 $MaxOutputLength = 300000      # 1 件あたりの文字数
+$MaxShownLength = 60000        # 番号を切り替えたときに表示する文字数（色分けに時間がかかるため）
 
 $CharacterParts = 'EyesNormal', 'EyesHappy', 'EyesSad', 'MouthNormal', 'MouthHappy', 'MouthSad', 'EyeScale'
 
@@ -89,6 +91,7 @@ $script:calls = @{}       # 番号ごとの、受け付けた回数
 $script:working = $false
 $script:jobsOpened = $false
 $script:imeBefore = $null
+$script:outputView = $null      # 進捗ウィンドウの出力欄の、色分けの途中経過
 $script:templates = New-Object Collections.Generic.List[hashtable]      # 定型文。Name と Text
 $script:loadingTemplate = $false
 $script:settingsLoaded = $null      # 設定画面を開いたときの、各欄の文字。$null なら編集できない
@@ -529,7 +532,7 @@ function Start-InquiryJob([hashtable]$Job) {
     $Job.State = 'run'
 }
 
-# 届いた出力を取り込む。画面に出すとじゃまになる色指定（ANSI エスケープ）は取り除く
+# 届いた出力を取り込む。カーソル移動などの制御（ANSI エスケープ）は、画面に出すとじゃまなので取り除く
 function Read-JobOutput([hashtable]$Job) {
     $added = New-Object Text.StringBuilder
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -545,8 +548,10 @@ function Read-JobOutput([hashtable]$Job) {
     }
     if ($added.Length -gt 0) { $Job.Quiet.Reset() }
     if ($added.Length -eq 0 -or $Job.Output.Length -ge $Job.Limit) { return }
-    $text = [regex]::Replace($Job.Tail + $added.ToString(), '\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\))', '')
-    $cut = [regex]::Match($text, '\x1b[^\x1b]{0,200}$')
+    # 色の指定（SGR: ESC[...m）だけは、色分けの表示に使うので残す
+    $text = [regex]::Replace($Job.Tail + $added.ToString(), '\x1b(\[(?![0-9;:]*m)[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[^\[\]])', '')
+    # 末尾で途中までしか届いていない制御（ESC だけ、ESC[ の数字だけ、終わりのない ESC]）は、次に届く分とつなげる
+    $cut = [regex]::Match($text, '\x1b(\[[0-?]*[ -/]*|\][^\x07\x1b]{0,200})?$')
     $Job.Tail = $cut.Value
     if ($cut.Success) { $text = $text.Substring(0, $cut.Index) }
     if ($Job.Output.Length -eq 0) { $text = $text.TrimStart() }
@@ -586,6 +591,7 @@ function Start-WaitingJob {
 # 終わった処理の結果を、一覧とキャラクターで知らせる
 function Complete-Job([hashtable]$Job) {
     $Job.Clock.Stop()
+    if ($Job.Tail) { Add-JobText $Job ([regex]::Replace($Job.Tail, '\x1b\S?', '')); $Job.Tail = '' }      # 最後まで完成しなかった制御は捨て、文字は出す
     $Job.EndedAt = $Job.Clock.Elapsed
     try {
         if ([IO.File]::Exists($Job.HomeFile)) {
@@ -968,8 +974,154 @@ function Add-JobText([hashtable]$Job, [string]$Text) {
     # 途中を読み返しているときは、勝手にスクロールしない
     $box = $jobsUi.Output
     $following = $box.VerticalOffset + $box.ViewportHeight -ge $box.ExtentHeight - 4
-    $box.AppendText($Text)
+    Add-OutputText $Text
     if ($following) { $box.ScrollToEnd() }
+}
+
+# ---- 出力の色分け ----
+# Copilot CLI は画面に出さないとき色を付けないので、行の形から種類を見分けて色を付ける。
+# スクリプトが色の指定（SGR）を出していれば、その部分はそちらの色にする
+
+$ColorCodePattern = '\x1b\[([0-9;:]*)m'
+$SummaryPattern = '^(Changes|AI Credits|Tokens|Resume) +\S'      # Copilot CLI が最後に出すまとめ
+$AnsiColors = '#3B3B3B', '#C62828', '#2E7D32', '#9A6700', '#1F5FAD', '#8E3FA8', '#0B7A86', '#6E6E6E',
+    '#5C5C5C', '#E0443E', '#3E9B4F', '#B8860B', '#3B7DD8', '#B058C8', '#16A0B0', '#9A9A9A'     # 明るい背景で読める色に寄せている
+
+function Remove-ColorCode([string]$Text) { [regex]::Replace($Text, $ColorCodePattern, '') }
+
+# 1 行の種類。$State は表示中の出力全体で引き継ぐ（コードの囲み・差分・字下げの続き）
+function Get-LineKind([string]$Line, [hashtable]$State) {
+    $plain = Remove-ColorCode $Line
+    $text = $plain.TrimStart()
+    if ($text.StartsWith('```')) { $State.Fence = -not $State.Fence; $State.Block = ''; return 'Code' }
+    if ($State.Fence) { return 'Code' }
+    if (-not $text) { $State.Block = ''; $State.Diff = $false; return '' }
+    if ($plain.StartsWith('▶ ')) { $State.Block = 'Prompt'; return 'Prompt' }
+    if ($State.Block -eq 'Prompt') { return 'Prompt' }       # 複数行のプロンプトは、空行まで続く
+    if ($plain -match '^(@@ |diff --git )') { $State.Diff = $true; return 'Info' }
+    if ($State.Diff) {
+        if ($plain -match '^\+') { return 'Ok' }
+        if ($plain -match '^-') { return 'Bad' }
+        if ($plain -notmatch '^ ') { $State.Diff = $false }
+    }
+    if ($plain -match $SummaryPattern) { return 'Summary' }
+    $kind = ''
+    if ($text -match '^[●•]') { $kind = 'Info' }
+    elseif ($text -match '^[✓✔]') { $kind = 'Ok' }
+    elseif ($text -match '^[✗✘×]') { $kind = 'Bad' }
+    elseif ($text -match '^!\s') { $kind = 'Warn' }
+    elseif ($text -match '^(Error|ERROR|Fatal|FATAL)\b|^エラー|^\S*Exception\b|^(At|発生場所) .+:\d+ ') { $kind = 'Bad' }
+    elseif ($text -match '^(Warning|WARNING|警告)\b') { $kind = 'Warn' }
+    if ($kind) { $State.Block = $kind; return $kind }
+    if ($plain -match '^#{1,6} ') { $State.Block = ''; return 'Heading' }
+    if ($plain -match '^\s+[└├│]') { return 'Muted' }
+    if ($State.Block -and $plain -match '^\s') { return $State.Block }      # 字下げされた続きの行
+    $State.Block = ''
+    ''
+}
+
+# SGR の数字から、色と太字の状態を更新する
+function Update-ColorState([string]$Codes, [hashtable]$State) {
+    $numbers = @(($Codes -split '[;:]') | ForEach-Object { if ($_ -eq '') { 0 } else { [int]$_ } })
+    for ($i = 0; $i -lt $numbers.Count; $i++) {
+        $n = $numbers[$i]
+        if ($n -eq 0) { $State.Color = $null; $State.Bold = $false }
+        elseif ($n -eq 1) { $State.Bold = $true }
+        elseif ($n -eq 22) { $State.Bold = $false }
+        elseif ($n -eq 39) { $State.Color = $null }
+        elseif ($n -ge 30 -and $n -le 37) { $State.Color = $AnsiColors[$n - 30] }
+        elseif ($n -ge 90 -and $n -le 97) { $State.Color = $AnsiColors[$n - 90 + 8] }
+        elseif ($n -eq 38 -and $numbers[$i + 1] -eq 5 -and $i + 2 -lt $numbers.Count) {
+            $c = $numbers[$i + 2]; $i += 2
+            if ($c -lt 16) { $State.Color = $AnsiColors[$c] }
+            elseif ($c -lt 232) { $c -= 16; $steps = 0, 95, 135, 175, 215, 255; $State.Color = '#{0:X2}{1:X2}{2:X2}' -f $steps[[int][Math]::Floor($c / 36)], $steps[[int][Math]::Floor($c / 6) % 6], $steps[$c % 6] }
+            else { $g = 8 + ($c - 232) * 10; $State.Color = '#{0:X2}{0:X2}{0:X2}' -f $g }
+        }
+        elseif ($n -eq 38 -and $numbers[$i + 1] -eq 2 -and $i + 4 -lt $numbers.Count) {
+            $State.Color = '#{0:X2}{1:X2}{2:X2}' -f ($numbers[$i + 2] -band 255), ($numbers[$i + 3] -band 255), ($numbers[$i + 4] -band 255); $i += 4
+        }
+        elseif ($n -eq 48 -and $numbers[$i + 1] -eq 5) { $i += 2 }      # 背景色は使わない
+        elseif ($n -eq 48 -and $numbers[$i + 1] -eq 2) { $i += 4 }
+    }
+}
+
+function New-OutputRun([string]$Text, [string]$Kind, [hashtable]$State) {
+    $run = New-Object Windows.Documents.Run $Text
+    if ($State.Color) { $run.Foreground = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($State.Color)) }
+    elseif ($Kind -and $Kind -ne 'Code') { $run.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, "Out$Kind") }
+    if ($State.Bold -or $Kind -in 'Prompt', 'Heading') { $run.FontWeight = 'Bold' }
+    if ($Kind -eq 'Code') {
+        $run.FontFamily = 'Consolas, BIZ UDGothic, MS Gothic'
+        $run.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'OutCodeBack')
+    }
+    $run
+}
+
+# 1 行分の Run を返す。まとめの行は、見出しを薄く、+ と - の数を緑と赤にする
+function New-OutputLine([string]$Line, [hashtable]$State) {
+    $kind = Get-LineKind $Line $State
+    $parts = [regex]::Split($Line, $ColorCodePattern)
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        if ($i % 2 -eq 1) { Update-ColorState $parts[$i] $State; continue }
+        if (-not $parts[$i]) { continue }
+        if ($kind -ne 'Summary' -or $State.Color) { New-OutputRun $parts[$i] $kind $State; continue }
+        foreach ($piece in [regex]::Split($parts[$i], '(^(?:Changes|AI Credits|Tokens|Resume) +|\+\d+|(?<=\s)-\d+)')) {
+            if (-not $piece) { continue }
+            $sub = ''
+            if ($piece -match '^[A-Z].* $') { $sub = 'Muted' } elseif ($piece -match '^\+\d') { $sub = 'Ok' } elseif ($piece -match '^-\d') { $sub = 'Bad' }
+            New-OutputRun $piece $sub $State
+        }
+    }
+}
+
+function Copy-OutputState([hashtable]$State) { $copy = @{}; foreach ($key in $State.Keys) { $copy[$key] = $State[$key] }; $copy }
+
+function Clear-OutputView {
+    $document = New-Object Windows.Documents.FlowDocument
+    $document.PagePadding = '0'
+    $paragraph = New-Object Windows.Documents.Paragraph
+    $paragraph.Margin = '0'
+    $document.Blocks.Add($paragraph)
+    $jobsUi.Output.Document = $document
+    $script:outputView = @{ Paragraph = $paragraph; Rest = ''; Pending = @(); State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
+}
+
+# 進捗ウィンドウに出力を足す。行の種類は行が届ききってから決まるので、途中までの行は仮に置いて、次に届いたら置き直す
+function Add-OutputText([string]$Text) {
+    $view = $script:outputView
+    $inlines = $view.Paragraph.Inlines
+    foreach ($inline in $view.Pending) { [void]$inlines.Remove($inline) }
+    $lines = ($view.Rest + $Text).Replace("`r`n", "`n").Replace("`r", "`n").Split("`n")
+    # 色の指定がなく、種類が同じ行は、まとめて 1 つの Run にする（行ごとに作ると、長い出力の表示に何秒もかかる）
+    $group = New-Object Text.StringBuilder
+    $groupKind = $null
+    for ($i = 0; $i -lt $lines.Count - 1; $i++) {
+        $line = $lines[$i]
+        $simple = -not $line.Contains([char]27) -and -not $view.State.Color -and -not $view.State.Bold
+        if ($simple) {
+            $kind = Get-LineKind $line $view.State
+            if ($kind -ne 'Summary') {
+                if ($null -ne $groupKind -and $kind -ne $groupKind) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear() }
+                $groupKind = $kind
+                [void]$group.Append($line).Append("`n")
+                continue
+            }
+            # まとめの行は、下で見出しと数ごとに色を付ける
+        }
+        if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear(); $groupKind = $null }
+        foreach ($run in @(New-OutputLine $line $view.State)) { $inlines.Add($run) }
+        $inlines.Add((New-Object Windows.Documents.LineBreak))
+    }
+    if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)) }
+    $view.Rest = $lines[-1]
+    $view.Pending = @(New-OutputLine $view.Rest (Copy-OutputState $view.State))
+    foreach ($run in $view.Pending) { $inlines.Add($run) }
+}
+
+# 表示中の出力の文字（テストや確認用）
+function Get-OutputViewText {
+    $document = $jobsUi.Output.Document
+    (New-Object Windows.Documents.TextRange $document.ContentStart, $document.ContentEnd).Text.TrimEnd()
 }
 
 function Get-JobStateText([hashtable]$Job) {
@@ -1023,7 +1175,19 @@ function Update-JobView {
 
 function Show-SelectedJob {
     $job = Get-SelectedJob
-    if ($job) { $jobsUi.Output.Text = $job.Output.ToString() } else { $jobsUi.Output.Clear() }
+    Clear-OutputView
+    if ($job) {
+        $text = $job.Output.ToString()
+        if ($text.Length -gt $MaxShownLength) {
+            # 行の途中から始めないよう、次の改行の後から表示する
+            $start = $text.IndexOf("`n", $text.Length - $MaxShownLength) + 1
+            $text = "`n" + $text.Substring($start)
+            $note = New-Object Windows.Documents.Run (Get-Phrase 'OutputCut')
+            $note.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'OutMuted')
+            $script:outputView.Paragraph.Inlines.Add($note)
+        }
+        Add-OutputText $text
+    }
     if ($job) { $jobsUi.FollowInput.Text = $job.Draft } else { $jobsUi.FollowInput.Clear() }      # 書きかけを別の番号へ送らないよう、番号ごとに持つ
     if ($job -and (Test-ActiveJob $job)) { $jobsUi.Output.ScrollToEnd() } else { $jobsUi.Output.ScrollToHome() }
     $jobsUi.CopyButton.Content = '結果をコピー'
@@ -1422,6 +1586,7 @@ $settingsUi = @{}
 foreach ($name in @($SettingKinds.Keys) + 'Fields', 'UseCommand', 'UseScript', 'BrowseButton', 'Preview', 'Status', 'SaveButton', 'FileButton') {
     $settingsUi[$name] = $settingsWindow.FindName($name)
 }
+Clear-OutputView
 foreach ($name in 'pwsh.exe', 'powershell.exe') { [void]$settingsUi.powershellPath.Items.Add($name) }
 foreach ($name in 'RemoteSigned', 'AllSigned', 'Unrestricted', 'Bypass') { [void]$settingsUi.executionPolicy.Items.Add($name) }
 
@@ -1484,7 +1649,7 @@ $jobsUi.StopButton.add_Click({ Stop-InquiryJob (Get-SelectedJob) 'cancel'; Updat
 $jobsUi.RetryButton.add_Click({
     if (Submit-Number (Get-SelectedJob).Number (Get-SelectedJob).First) { $jobsUi.List.SelectedIndex = 0 } else { $ui.Bubble.Visibility = 'Visible' }
 })
-$jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Get-SelectedJob).Output.ToString().Trim() $jobsUi.CopyButton })
+$jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Remove-ColorCode (Get-SelectedJob).Output.ToString()).Trim() $jobsUi.CopyButton })
 $jobsUi.ClearButton.add_Click({ Clear-EndedJob })
 $jobsUi.TerminalButton.add_Click({ Open-Terminal })
 $jobsUi.SendButton.add_Click({ Send-FollowUp })

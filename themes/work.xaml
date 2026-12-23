@@ -20,4 +20,13 @@
   <!-- 吹き出しのしっぽと、その分のすき間 -->
   <Visibility x:Key="Tail">Collapsed</Visibility>
   <Thickness x:Key="TailRoom">0</Thickness>
+  <!-- 進捗ウィンドウの出力の色 -->
+  <SolidColorBrush x:Key="OutPrompt" Color="#1D5FB0"/>
+  <SolidColorBrush x:Key="OutInfo" Color="#0B6E99"/>
+  <SolidColorBrush x:Key="OutOk" Color="#1E7B34"/>
+  <SolidColorBrush x:Key="OutBad" Color="#B42318"/>
+  <SolidColorBrush x:Key="OutWarn" Color="#8A5A00"/>
+  <SolidColorBrush x:Key="OutMuted" Color="#5F6B7A"/>
+  <SolidColorBrush x:Key="OutHeading" Color="#1F2933"/>
+  <SolidColorBrush x:Key="OutCodeBack" Color="#E3E8EE"/>
 </ResourceDictionary>
