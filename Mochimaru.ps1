@@ -77,6 +77,9 @@ $Phrases = @{
     RunLabel      = 'おねがい', '実行'
     PromptHint    = 'プロンプト（なくてもOK）', 'プロンプト（任意）'
     FolderLabel   = 'フォルダーをひらく', 'フォルダーを開く'
+    TerminalLabel = 'ターミナルでひらく', 'ターミナルで開く'
+    ClearHistoryLabel = '履歴をクリア', '履歴をクリア'
+    AskClearHistory = 'この番号の出力を消す？Copilot との会話は残るから、追加のプロンプトで続けられるよ。', 'この番号の出力を消去しますか？Copilot との会話は残るため、追加のプロンプトで続けられます。'
     SendLabel     = '送る', '送信'
     ClearLabel    = '終わったものを片づける', '終了した処理を消去'
     NoJob         = '番号を渡すと、ここに進捗が出るよ。', '番号を実行すると、ここに進捗が表示されます。'
@@ -964,6 +967,20 @@ function Get-JobFolder([hashtable]$Job) {
     if ($Job.Home) { return $Job.Home }
     try { if ([IO.File]::Exists($Job.HomeFile)) { $folder = [IO.File]::ReadAllText($Job.HomeFile); if ($folder) { return $folder } } } catch { }
     $Job.Folder
+}
+
+# 選んでいる番号の出力欄を空にする。Copilot との会話は残るので、追加のプロンプトで続けられる
+function Clear-JobHistory {
+    $job = Get-SelectedJob
+    if (-not $job -or (Test-ActiveJob $job) -or -not $job.Output.Length) { return }
+    $answer = [Windows.MessageBox]::Show($jobsWindow, (Get-Phrase 'AskClearHistory'), $job.Label, 'YesNo', 'Question', 'No')
+    if ($answer -ne 'Yes') { return }
+    [void]$job.Output.Clear()
+    $job.Tail = ''
+    $job.JsonRest = ''
+    $job.Launcher = $false
+    $job.LastChar = ''
+    Show-SelectedJob
 }
 
 function Open-JobFolder {
@@ -1939,6 +1956,7 @@ function Update-JobView {
     $active = $null -ne $selected -and (Test-ActiveJob $selected)
     $jobsUi.StopButton.IsEnabled = $active
     $jobsUi.RetryButton.IsEnabled = $null -ne $selected -and -not $active
+    $jobsUi.ClearHistoryButton.IsEnabled = $null -ne $selected -and -not $active -and $selected.Output.Length -gt 0
     $jobsUi.CopyButton.IsEnabled = $null -ne $selected
     $jobsUi.FolderButton.IsEnabled = $null -ne $selected -and $selected.Started
     if ($jobsUi.FolderButton.IsEnabled) { $tip = Get-JobFolder $selected } else { $tip = $null }
@@ -2199,10 +2217,15 @@ function Set-Theme([string]$Name) {
         $target.Resources.MergedDictionaries.Add($themes[$Name])
     }
     $ui.Character.ToolTip = Get-Phrase 'Tip'
-    $ui.RunButton.Content = Get-Phrase 'RunLabel'
+    # おねがい・送るのボタンは紙飛行機のアイコンなので、文言はツールチップと読み上げ用の名前に入れる
+    $ui.RunButton.ToolTip = Get-Phrase 'RunLabel'
+    [Windows.Automation.AutomationProperties]::SetName($ui.RunButton, (Get-Phrase 'RunLabel'))
     $ui.PromptHint.Text = Get-Phrase 'PromptHint'
-    $jobsUi.SendButton.Content = Get-Phrase 'SendLabel'
+    $jobsUi.SendButton.ToolTip = Get-Phrase 'SendLabel'
+    [Windows.Automation.AutomationProperties]::SetName($jobsUi.SendButton, (Get-Phrase 'SendLabel'))
     $jobsUi.FolderButton.Content = Get-Phrase 'FolderLabel'
+    $jobsUi.TerminalButton.Content = Get-Phrase 'TerminalLabel'
+    $jobsUi.ClearHistoryButton.Content = Get-Phrase 'ClearHistoryLabel'
     $jobsUi.ClearButton.Content = Get-Phrase 'ClearLabel'
     $exitItem.Text = Get-Phrase 'ExitLabel'
     Update-JobView
@@ -2356,7 +2379,7 @@ $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Pa
 $jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $jobsUi = @{}
 foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton',
-    'TerminalButton', 'FolderButton', 'FollowTemplateButton', 'ChatToggle', 'JobInfo', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
+    'TerminalButton', 'FolderButton', 'FollowTemplateButton', 'ChatToggle', 'ClearHistoryButton', 'JobInfo', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
@@ -2444,6 +2467,7 @@ $jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Remove-ColorCode (Get-SelectedJ
 $jobsUi.ClearButton.add_Click({ Clear-EndedJob })
 $jobsUi.TerminalButton.add_Click({ Open-Terminal })
 $jobsUi.FolderButton.add_Click({ Open-JobFolder })
+$jobsUi.ClearHistoryButton.add_Click({ Clear-JobHistory })
 $jobsUi.ChatToggle.IsChecked = $script:chatLayout
 $jobsUi.ChatToggle.add_Click({ Switch-Layout })
 # 大きさが変わった直後は ViewportWidth がまだ古いので、描き直しの後に合わせる
