@@ -53,6 +53,8 @@ if ($env:MOCHIMARU_WATCH -and $env:MOCHIMARU_FOLDER_FILE) {
 
 # Write-Host の行に目印を付けて出す。もちまるは、コマンド自身の案内（ランチャーの出力）として、たたんで表示する。
 # 目印は色の指定と同じ形なので、「結果をコピー」では取り除かれる
+# 呼ぶ側が Set-StrictMode を有効にしていても、値を入れる前の変数を読まないよう、先に入れておく
+$global:mochimaruHostContinues = $false
 function global:Write-Host {
     param(
         [Parameter(Position = 0, ValueFromPipeline = $true, ValueFromRemainingArguments = $true)] $Object,
