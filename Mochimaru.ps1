@@ -81,6 +81,7 @@ $Phrases = @{
 }
 $MaxOutputLength = 300000      # 1 件あたりの文字数
 
+$MascotScale = 0.36      # キャラクターを表示する倍率。絵は 170×164 で描いてあり、work モードのアイコン（52）と同じくらいにする
 $CharacterParts = 'EyesNormal', 'EyesHappy', 'EyesSad', 'MouthNormal', 'MouthHappy', 'MouthSad', 'EyeScale'
 
 $script:jobs = New-Object Collections.Generic.List[hashtable]      # 受け付けた順
@@ -1216,8 +1217,13 @@ function Set-Character([string]$Id, [string]$Color) {
     $script:character = $next
     $ui.Character.Children.Clear()
     [void]$ui.Character.Children.Add($next.Art)
-    $ui.Character.Width = $next.Art.Width
-    $ui.Character.Height = $next.Art.Height
+    # 絵はそのままの大きさで描いてあるので、表示するときに縮める（アイコンは縮めない）
+    if ($next.Id -eq $workLook.Id) { $scale = 1 } else { $scale = $MascotScale }
+    $next.Art.LayoutTransform = New-Object Windows.Media.ScaleTransform $scale, $scale
+    $ui.Character.Width = [Math]::Round($next.Art.Width * $scale)
+    $ui.Character.Height = [Math]::Round($next.Art.Height * $scale)
+    # 吹き出しのしっぽを、キャラクターの真上に向ける（しっぽの幅は 22）
+    $ui.BubbleTail.Margin = New-Object Windows.Thickness 0, 0, ([Math]::Max(12, 10 + $ui.Character.Width / 2 - 11)), 0
     $window.Title = $next.Name
     if (Test-WorkMode) { Set-Theme 'work' } else { Set-Theme 'mascot'; $script:mascot = $next }
     $workItem.Checked = Test-WorkMode
@@ -1395,7 +1401,7 @@ function Exit-Assistant {
 $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'MainWindow.xaml')))
 $ui = @{}
 foreach ($name in 'Bubble', 'Character', 'ResultPanel', 'Message', 'Hint', 'Input', 'Result', 'RunButton', 'CopyButton', 'CloseButton', 'JobsButton',
-    'PromptPanel', 'PromptInput', 'PromptHint', 'TemplateButton') {
+    'PromptPanel', 'PromptInput', 'PromptHint', 'TemplateButton', 'BubbleTail') {
     $ui[$name] = $window.FindName($name)
 }
 $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'JobsWindow.xaml')))
