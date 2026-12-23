@@ -1,7 +1,7 @@
 ﻿<!-- 進捗ウィンドウ。PillButton は読み込み後に MainWindow.xaml のものを入れるので、DynamicResource で参照する -->
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="進捗" Width="820" Height="500" MinWidth="560" MinHeight="320"
+        Title="進捗" Width="760" Height="500" MinWidth="560" MinHeight="320"
         WindowStartupLocation="Manual" UseLayoutRounding="True" Background="{DynamicResource Paper}"
         FontFamily="{DynamicResource UiFont}" FontSize="14" Foreground="{DynamicResource Ink}">
   <Window.Resources>
@@ -50,7 +50,7 @@
              HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              AutomationProperties.Name="処理の一覧"/>
     <Button x:Name="ClearButton" Grid.Row="3" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}"
-            Padding="10,6" FontSize="12" Margin="0,10,0,0" VerticalAlignment="Bottom" Content="終わったものを片づける"/>
+            Padding="10,6" FontSize="12" Margin="0,10,0,0" Content="終わったものを片づける"/>
 
     <TextBlock x:Name="Title" Grid.Column="2" FontWeight="Bold" Margin="2,0,0,10"
                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
@@ -73,16 +73,14 @@
         </Grid>
       </Border>
     </DockPanel>
-    <WrapPanel Grid.Column="2" Grid.Row="3" HorizontalAlignment="Right" Margin="0,6,0,0">
-      <Button x:Name="StopButton" Style="{DynamicResource PillButton}" Padding="14,6" FontSize="12" Margin="0,4,0,0" Content="中止"/>
+    <StackPanel Grid.Column="2" Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+      <Button x:Name="StopButton" Style="{DynamicResource PillButton}" Padding="14,6" FontSize="12" Content="中止"/>
       <Button x:Name="RetryButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
-              FontSize="12" Margin="8,4,0,0" Content="もう一度"/>
+              FontSize="12" Margin="8,0,0,0" Content="もう一度"/>
       <Button x:Name="CopyButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
-              FontSize="12" Margin="8,4,0,0" Content="結果をコピー"/>
+              FontSize="12" Margin="8,0,0,0" Content="結果をコピー"/>
       <Button x:Name="TerminalButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
-              FontSize="12" Margin="8,4,0,0" Visibility="Collapsed" Content="ターミナルでひらく"/>
-      <Button x:Name="CodeButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
-              FontSize="12" Margin="8,4,0,0" Visibility="Collapsed" Content="VS Codeでひらく"/>
-    </WrapPanel>
+              FontSize="12" Margin="8,0,0,0" Visibility="Collapsed" Content="ターミナルでひらく"/>
+    </StackPanel>
   </Grid>
 </Window>

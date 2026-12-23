@@ -730,25 +730,6 @@ function Open-Terminal {
     finally { $env:PSModulePath = $modulePath }
 }
 
-# VS Code（1.146 以降）のチャット欄で会話を開くリンク。フォルダーは / 区切りで、記号や日本語は %XX にする
-function Get-CodeLink([string]$Folder, [string]$Session) {
-    $path = (($Folder.Replace('\', '/') -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/').Replace('%3A', ':')
-    "vscode://file/${path}?windowId=_blank&copilotCliSession=$Session"
-}
-
-function Test-CodeInstalled { Test-Path -LiteralPath 'Registry::HKEY_CLASSES_ROOT\vscode\shell\open\command' }
-
-function Open-Code {
-    $job = Get-SelectedJob
-    if (-not $job -or -not $job.Started -or (Test-ActiveJob $job)) { return }
-    try {
-        $info = New-Object Diagnostics.ProcessStartInfo (Get-CodeLink (Get-SessionFolder $job) $job.Session)
-        $info.UseShellExecute = $true
-        [void][Diagnostics.Process]::Start($info)
-    }
-    catch { Show-JobError $_ }
-}
-
 function Show-JobError($ErrorRecord) {
     Show-Message (Get-Phrase 'CannotRun') 'Sad' $ErrorRecord.Exception.GetBaseException().Message
     $ui.Bubble.Visibility = 'Visible'
@@ -935,7 +916,6 @@ function Update-FollowUpPanel([hashtable]$Config) {
     if ([string]::IsNullOrWhiteSpace($Config.followUpCommand)) { $visibility = 'Collapsed' } else { $visibility = 'Visible' }
     $jobsUi.FollowPanel.Visibility = $visibility
     $jobsUi.TerminalButton.Visibility = $visibility
-    if (Test-CodeInstalled) { $jobsUi.CodeButton.Visibility = $visibility } else { $jobsUi.CodeButton.Visibility = 'Collapsed' }
 }
 
 # done の表示は Get-Phrase で決める
@@ -1032,7 +1012,6 @@ function Update-JobView {
     $canFollow = $null -ne $selected -and $selected.Started -and -not $active
     $jobsUi.SendButton.IsEnabled = $canFollow
     $jobsUi.TerminalButton.IsEnabled = $canFollow
-    $jobsUi.CodeButton.IsEnabled = $canFollow
 
     $busy = $running -gt 0
     if ($busy -ne $script:working) {
@@ -1423,7 +1402,7 @@ $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Pa
 $jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $jobsUi = @{}
 foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton',
-    'TerminalButton', 'CodeButton', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
+    'TerminalButton', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
@@ -1508,7 +1487,6 @@ $jobsUi.RetryButton.add_Click({
 $jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Get-SelectedJob).Output.ToString().Trim() $jobsUi.CopyButton })
 $jobsUi.ClearButton.add_Click({ Clear-EndedJob })
 $jobsUi.TerminalButton.add_Click({ Open-Terminal })
-$jobsUi.CodeButton.add_Click({ Open-Code })
 $jobsUi.SendButton.add_Click({ Send-FollowUp })
 $jobsUi.FollowInput.add_TextChanged({
     $job = Get-SelectedJob
