@@ -43,13 +43,14 @@
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
     <TextBlock x:Name="Summary" FontSize="12" Margin="4,0,0,10" VerticalAlignment="Center"/>
-    <ListBox x:Name="List" Grid.Row="1" Grid.RowSpan="2" BorderThickness="0" Background="Transparent" Padding="0"
+    <ListBox x:Name="List" Grid.Row="1" Grid.RowSpan="3" BorderThickness="0" Background="Transparent" Padding="0"
              HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
              AutomationProperties.Name="処理の一覧"/>
-    <Button x:Name="ClearButton" Grid.Row="3" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}"
+    <Button x:Name="ClearButton" Grid.Row="4" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}"
             Padding="10,6" FontSize="12" Margin="0,10,0,0" VerticalAlignment="Bottom" Content="終わったものを片づける"/>
 
     <CheckBox x:Name="ChatToggle" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,10"
@@ -57,9 +58,6 @@
               ToolTip="Copilot の回答を左、送ったプロンプトを右に並べる"/>
     <StackPanel Grid.Column="2" Margin="2,0,110,10" VerticalAlignment="Center">
       <TextBlock x:Name="Title" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
-      <!-- 使っているモデルと使用量。JSON モードのときだけ出る -->
-      <TextBlock x:Name="JobInfo" FontSize="11.5" Foreground="{DynamicResource Muted}" Margin="0,2,0,0"
-                 TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
     </StackPanel>
     <Border Grid.Column="2" Grid.Row="1" Background="{DynamicResource Soft}" CornerRadius="{DynamicResource Radius}" Padding="10,8">
       <!-- 中身は Mochimaru.ps1 が行ごとに色を付けて入れる。たたんだコードの見出しをクリックできるよう IsDocumentEnabled にする -->
@@ -67,7 +65,10 @@
                    FontSize="13" FontFamily="Yu Gothic UI, Meiryo" Padding="0" IsDocumentEnabled="True"
                    VerticalScrollBarVisibility="Auto" AutomationProperties.Name="出力"/>
     </Border>
-    <DockPanel x:Name="FollowPanel" Grid.Column="2" Grid.Row="2" Margin="0,10,0,0" Visibility="Collapsed">
+    <!-- 使っているモデルと使用量。出力欄のすぐ下に出す。JSON モードのときだけ -->
+    <TextBlock x:Name="JobInfo" Grid.Column="2" Grid.Row="2" FontSize="11.5" Foreground="{DynamicResource Muted}" Margin="4,6,4,0"
+               TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+    <DockPanel x:Name="FollowPanel" Grid.Column="2" Grid.Row="3" Margin="0,8,0,0" Visibility="Collapsed">
       <Button x:Name="SendButton" DockPanel.Dock="Right" Style="{DynamicResource PillButton}" Margin="8,0,0,0"
               VerticalAlignment="Bottom" Content="送る"/>
       <Button x:Name="FollowTemplateButton" DockPanel.Dock="Right" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}"
@@ -83,7 +84,7 @@
         </Grid>
       </Border>
     </DockPanel>
-    <WrapPanel Grid.Column="2" Grid.Row="3" HorizontalAlignment="Right" Margin="0,6,0,0">
+    <WrapPanel Grid.Column="2" Grid.Row="4" HorizontalAlignment="Right" Margin="0,6,0,0">
       <Button x:Name="StopButton" Style="{DynamicResource PillButton}" Padding="14,6" FontSize="12" Margin="0,4,0,0" Content="中止"/>
       <Button x:Name="RetryButton" Style="{DynamicResource PillButton}" Background="{DynamicResource Sub}" Padding="14,6"
               FontSize="12" Margin="8,4,0,0" Content="もう一度"/>
