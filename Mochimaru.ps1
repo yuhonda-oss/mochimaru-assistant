@@ -11,6 +11,7 @@ $DataFolder = Join-Path $env:USERPROFILE '.mochimaru'
 $UserConfigPath = Join-Path $DataFolder 'config.json'
 $PositionPath = Join-Path $DataFolder 'position.txt'
 $CharacterPath = Join-Path $DataFolder 'character.txt'
+$LayoutPath = Join-Path $DataFolder 'layout.txt'      # 進捗ウィンドウの表示（chat / log）
 $TemplatesPath = Join-Path $DataFolder 'prompts.json'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'MochimaruAssistant'
@@ -99,6 +100,7 @@ $script:calls = @{}       # 番号ごとの、受け付けた回数
 $script:working = $false
 $script:jobsOpened = $false
 $script:imeBefore = $null
+$script:chatLayout = $true      # 進捗ウィンドウの出力をチャットのように並べる
 $script:outputView = $null      # 進捗ウィンドウの出力欄の、色分けの途中経過
 $script:templates = New-Object Collections.Generic.List[hashtable]      # 定型文。Name と Text
 $script:loadingTemplate = $false
@@ -1356,9 +1358,9 @@ function New-MarkdownTable([Collections.Generic.List[string]]$Rows) {
 }
 
 # 出力欄に新しい段落を足して、以後の出力をそこに入れる。$Style が Card なら回答の白い枠、Final なら最終回答の枠
-function Switch-OutputParagraph([string]$Style) {
+# いまの段落を閉じる。終わりの空行は、段落の間隔と重なるので消し、空になった段落は取り除く
+function Close-OutputParagraph {
     $view = $script:outputView
-    # 前の段落の終わりの空行は、段落の間隔と重なるので消す
     $inlines = $view.Paragraph.Inlines
     while ($inlines.LastInline) {
         $last = $inlines.LastInline
@@ -1366,7 +1368,14 @@ function Switch-OutputParagraph([string]$Style) {
         if ($last -is [Windows.Documents.Run] -and $last.Text -match '\n$') { $last.Text = $last.Text.TrimEnd("`n"); if (-not $last.Text) { [void]$inlines.Remove($last) }; continue }
         break
     }
-    if (-not $inlines.FirstInline -and $view.Document.Blocks.Count -gt 1) { [void]$view.Document.Blocks.Remove($view.Paragraph) }
+    if (-not $inlines.FirstInline -and $view.Paragraph.Parent -is [Windows.Documents.FlowDocument]) { [void]$view.Document.Blocks.Remove($view.Paragraph) }      # 呼んだ側が、すぐ次の段落を足す
+}
+
+# 出力欄に新しい段落を足して、以後の出力をそこに入れる。$Style が Card なら回答の白い枠、Final なら最終回答の枠。
+# チャット表示では、枠の左にキャラクターのアイコンを並べる
+function Switch-OutputParagraph([string]$Style) {
+    $view = $script:outputView
+    Close-OutputParagraph
     $paragraph = New-Object Windows.Documents.Paragraph
     if ($Style -eq 'Card') {
         $paragraph.Margin = '0,6,0,10'
@@ -1404,9 +1413,111 @@ function Switch-OutputParagraph([string]$Style) {
         $paragraph.Inlines.Add((New-Object Windows.Documents.LineBreak))
     }
     else { $paragraph.Margin = '0' }
-    $view.Document.Blocks.Add($paragraph)
+    if ($Style -and $script:chatLayout) { $paragraph.Margin = '0'; $view.Document.Blocks.Add((New-ChatRow $paragraph)) }
+    else { $view.Document.Blocks.Add($paragraph) }
     $view.Paragraph = $paragraph
     $view.InCard = [bool]$Style
+}
+
+# ---- チャット表示 ----
+
+$ChatAvatarWidth = 42       # チャット表示のアイコンの列
+$ChatRightSpace = 56        # 回答の右に空ける幅（吹き出しらしく見せる）
+
+# 回答の列の幅。出力欄の幅から、アイコンの列と右の余白を引く
+function Get-ChatBubbleWidth {
+    $width = $jobsUi.Output.ViewportWidth
+    if (-not $width -or [double]::IsNaN($width)) { $width = $jobsUi.Output.ActualWidth - 24 }
+    [Math]::Max(160, $width - $ChatAvatarWidth - $ChatRightSpace - 12)
+}
+
+# 出力欄の大きさが変わったら、回答の列の幅を合わせ直す
+function Update-ChatWidth {
+    if (-not $script:outputView) { return }
+    $width = New-Object Windows.GridLength (Get-ChatBubbleWidth)
+    foreach ($table in $script:outputView.ChatRows) { $table.Columns[1].Width = $width }
+}
+
+# Copilot の回答の行。左にキャラクターの丸いアイコン、右に回答の枠。右側は少し空けて、吹き出しらしくする
+function New-ChatRow([Windows.Documents.Paragraph]$Bubble) {
+    $table = New-Object Windows.Documents.Table
+    $table.CellSpacing = 0
+    $table.Margin = '0,6,0,10'
+    # 出力欄の表は、ピクセルの列と「残り全部」の列を組み合わせると幅が崩れるので、両方ピクセルで決める（Update-ChatWidth）
+    $table.Columns.Add((New-Object Windows.Documents.TableColumn -Property @{ Width = New-Object Windows.GridLength $ChatAvatarWidth }))
+    $table.Columns.Add((New-Object Windows.Documents.TableColumn -Property @{ Width = New-Object Windows.GridLength (Get-ChatBubbleWidth) }))
+    $script:outputView.ChatRows.Add($table)
+    $group = New-Object Windows.Documents.TableRowGroup
+    $row = New-Object Windows.Documents.TableRow
+    $image = New-Object Windows.Controls.Image
+    $image.Width = 28
+    $image.Height = 28
+    $image.SetResourceReference([Windows.Controls.Image]::SourceProperty, 'Avatar')      # キャラクターを変えると、すぐ変わる
+    $circle = New-Object Windows.Controls.Border
+    $circle.Width = 34
+    $circle.Height = 34
+    $circle.CornerRadius = '17'
+    $circle.BorderThickness = '1'
+    $circle.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'OutCardLine')
+    $circle.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'OutCard')
+    $circle.HorizontalAlignment = 'Left'
+    $circle.VerticalAlignment = 'Top'
+    $circle.Child = $image
+    $avatar = New-Object Windows.Documents.TableCell (New-Object Windows.Documents.BlockUIContainer $circle)
+    $row.Cells.Add($avatar)
+    $row.Cells.Add((New-Object Windows.Documents.TableCell $Bubble))
+    $group.Rows.Add($row)
+    $table.RowGroups.Add($group)
+    $table
+}
+
+# 送ったプロンプトの吹き出し。右寄せで、長ければ折り返す
+function Add-PromptBubble([string]$Text) {
+    $view = $script:outputView
+    $block = New-Object Windows.Controls.TextBlock
+    $block.Text = $Text.TrimEnd()
+    $block.TextWrapping = 'Wrap'
+    $block.FontSize = 13
+    $block.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'Ink')
+    $bubble = New-Object Windows.Controls.Border
+    $bubble.CornerRadius = '14,14,4,14'      # 右下だけ小さく、送った側の吹き出しにする
+    $bubble.Padding = '12,7'
+    $bubble.HorizontalAlignment = 'Right'
+    $bubble.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'Accent')
+    $bubble.Child = $block
+    $container = New-Object Windows.Documents.BlockUIContainer $bubble
+    $container.Margin = '80,6,0,10'
+    Close-OutputParagraph
+    $view.Document.Blocks.Add($container)
+    $paragraph = New-Object Windows.Documents.Paragraph
+    $paragraph.Margin = '0'
+    $view.Document.Blocks.Add($paragraph)
+    $view.Paragraph = $paragraph
+    $view.InCard = $false
+    $view.SkipBlank = $true      # 吹き出しの直後の空行は出さない
+}
+
+# チャット表示のアイコン。PowerShell が包んだままだと画像として使えないので、型を指定して取り出す
+function Update-Avatar { $jobsWindow.Resources['Avatar'] = [Windows.Media.ImageSource](New-CharacterImage 64) }
+
+function Save-Layout {
+    try {
+        [void](New-Item -ItemType Directory -Force $DataFolder)
+        if ($script:chatLayout) { $value = 'chat' } else { $value = 'log' }
+        [IO.File]::WriteAllText($LayoutPath, $value)
+    }
+    catch { }       # 覚えられなくても困らない
+}
+
+function Restore-Layout {
+    try { if (Test-Path -LiteralPath $LayoutPath) { $script:chatLayout = [IO.File]::ReadAllText($LayoutPath).Trim() -ne 'log' } } catch { }
+    $jobsUi.ChatToggle.IsChecked = $script:chatLayout
+}
+
+function Switch-Layout {
+    $script:chatLayout = [bool]$jobsUi.ChatToggle.IsChecked
+    Save-Layout
+    Show-SelectedJob        # いまの出力を、新しい並べ方で描き直す
 }
 
 # ---- コードブロックの折りたたみ ----
@@ -1480,7 +1591,7 @@ function Clear-OutputView {
     $paragraph.Margin = '0'
     $document.Blocks.Add($paragraph)
     $jobsUi.Output.Document = $document
-    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
+    $script:outputView = @{ Document = $document; Paragraph = $paragraph; Rest = ''; Pending = @(); Table = (New-Object Collections.Generic.List[string]); TableInlines = @(); Code = $null; InCard = $false; Prompt = (New-Object Text.StringBuilder); SkipBlank = $false; ChatRows = (New-Object Collections.Generic.List[object]); State = @{ Fence = $false; Diff = $false; Block = ''; Color = $null; Bold = $false } }
 }
 
 # 進捗ウィンドウに出力を足す。行の種類は行が届ききってから決まるので、途中までの行は仮に置いて、次に届いたら置き直す
@@ -1514,6 +1625,21 @@ function Add-OutputText([string]$Text) {
         $simple = -not $line.Contains([char]27) -and -not $view.State.Color -and -not $view.State.Bold
         if ($simple) {
             $kind = Get-LineKind $line $view.State
+            # チャット表示では、送ったプロンプト（▶ の行から空行まで）を右の吹き出しにまとめる
+            if ($script:chatLayout -and $kind -eq 'Prompt') {
+                if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)); [void]$group.Clear(); $groupKind = $null }
+                [void]$view.Prompt.Append(($line -replace '^▶ ', '')).Append("`n")
+                continue
+            }
+            if ($view.Prompt.Length) {
+                Add-PromptBubble $view.Prompt.ToString()
+                [void]$view.Prompt.Clear()
+                $inlines = $view.Paragraph.Inlines
+            }
+            if ($view.SkipBlank) {
+                if (-not $line.Trim()) { continue }
+                $view.SkipBlank = $false
+            }
             # Markdown として整える。表は最後の行がそろうまでためる
             $isTableRow = $kind -eq '' -and $line.TrimStart().StartsWith('|')
             if ($isTableRow -or $view.Table.Count -or ($kind -eq 'Code' -and $line.TrimStart().StartsWith('```')) -or ($kind -in '', 'Heading' -and $line -match $MarkdownPattern)) {
@@ -1543,6 +1669,11 @@ function Add-OutputText([string]$Text) {
         $inlines.Add((New-Object Windows.Documents.LineBreak))
     }
     if ($group.Length) { $inlines.Add((New-OutputRun $group.ToString() $groupKind $view.State)) }
+    if ($view.Prompt.Length) {      # プロンプトは空行で終わるが、念のため届いた分で吹き出しにする
+        Add-PromptBubble $view.Prompt.ToString()
+        [void]$view.Prompt.Clear()
+        $inlines = $view.Paragraph.Inlines
+    }
     # まだ続くかもしれない表は、仮に並べておき、次に届いたら並べ直す
     if ($view.Table.Count) { $view.TableInlines = @(New-MarkdownTable $view.Table); foreach ($inline in $view.TableInlines) { $inlines.Add($inline) } }
     if ($view.Code) { Update-CodeBlock $view.Code }
@@ -1787,6 +1918,7 @@ function Set-Color([string]$Name) {
     if ($window.IsLoaded) {
         $window.UpdateLayout()
         $jobsWindow.Icon = New-CharacterImage
+        Update-Avatar
         $templatesWindow.Icon = $jobsWindow.Icon
         $settingsWindow.Icon = $jobsWindow.Icon
     }
@@ -1956,14 +2088,14 @@ function Switch-AutoStart {
     else { Set-ItemProperty -Path $RunKey -Name $RunName -Value $AutoStartCommand }
 }
 
-function New-CharacterImage {
+function New-CharacterImage([int]$Size = 32) {
     $brush = New-Object Windows.Media.VisualBrush $ui.Character
     $brush.Stretch = 'Uniform'
     $visual = New-Object Windows.Media.DrawingVisual
     $context = $visual.RenderOpen()
-    $context.DrawRectangle($brush, $null, (New-Object Windows.Rect 0, 0, 32, 32))
+    $context.DrawRectangle($brush, $null, (New-Object Windows.Rect 0, 0, $Size, $Size))
     $context.Close()
-    $bitmap = New-Object Windows.Media.Imaging.RenderTargetBitmap 32, 32, 96, 96, ([Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap = New-Object Windows.Media.Imaging.RenderTargetBitmap $Size, $Size, 96, 96, ([Windows.Media.PixelFormats]::Pbgra32)
     $bitmap.Render($visual)
     $bitmap
 }
@@ -2006,7 +2138,7 @@ $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Pa
 $jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $jobsUi = @{}
 foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton',
-    'TerminalButton', 'FollowTemplateButton', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
+    'TerminalButton', 'FollowTemplateButton', 'ChatToggle', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 
@@ -2093,6 +2225,10 @@ $jobsUi.RetryButton.add_Click({
 $jobsUi.CopyButton.add_Click({ Copy-ToClipboard (Remove-ColorCode (Get-SelectedJob).Output.ToString()).Trim() $jobsUi.CopyButton })
 $jobsUi.ClearButton.add_Click({ Clear-EndedJob })
 $jobsUi.TerminalButton.add_Click({ Open-Terminal })
+$jobsUi.ChatToggle.IsChecked = $script:chatLayout
+$jobsUi.ChatToggle.add_Click({ Switch-Layout })
+# 大きさが変わった直後は ViewportWidth がまだ古いので、描き直しの後に合わせる
+$jobsUi.Output.add_SizeChanged({ [void]$jobsWindow.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Loaded, [Action] { Update-ChatWidth }) })
 $jobsUi.SendButton.add_Click({ Send-FollowUp })
 $jobsUi.FollowInput.add_TextChanged({
     $job = Get-SelectedJob
@@ -2142,7 +2278,7 @@ $ui.PromptInput.add_PreviewKeyDown({
 })
 $window.add_PreviewKeyDown({ if ($_.Key -eq 'Escape') { Hide-Bubble } })
 $window.add_Closing({ $_.Cancel = $true; $window.Hide() })     # Alt+F4 では終了せず、しまうだけ
-$window.add_Loaded({ Start-Motion 'Idle'; Show-Bubble; $jobsWindow.Icon = New-CharacterImage })
+$window.add_Loaded({ Start-Motion 'Idle'; Show-Bubble; $jobsWindow.Icon = New-CharacterImage; Update-Avatar })
 
 Set-Character ''
 Read-Template
@@ -2172,6 +2308,7 @@ try {
     Move-OldData
     Restore-Position
     Restore-Character
+    Restore-Layout
     $window.Show()
 
     $tray = New-Object Windows.Forms.NotifyIcon
