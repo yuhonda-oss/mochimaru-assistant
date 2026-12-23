@@ -1453,29 +1453,10 @@ function Switch-OutputParagraph([string]$Style) {
         $paragraph.BorderThickness = '5,1,1,1'
         $paragraph.SetResourceReference([Windows.Documents.Block]::BorderBrushProperty, 'OutFinalLine')
         $paragraph.SetResourceReference([Windows.Documents.TextElement]::BackgroundProperty, 'OutFinal')
-        # 先頭に、文字のないアイコン（強調色の丸に白いチェック）を置く
-        $check = New-Object Windows.Shapes.Path
-        $check.Data = [Windows.Media.Geometry]::Parse('M 5.5,10.5 L 8.8,13.8 L 14.5,7')
-        $check.Stroke = [Windows.Media.Brushes]::White
-        $check.StrokeThickness = 2.4
-        $check.StrokeStartLineCap = 'Round'
-        $check.StrokeEndLineCap = 'Round'
-        $check.StrokeLineJoin = 'Round'
-        $badge = New-Object Windows.Controls.Border
-        $badge.Width = 20
-        $badge.Height = 20
-        $badge.CornerRadius = '10'
-        $badge.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'OutFinalLine')
-        $badge.ToolTip = Get-Phrase 'FinalAnswer'
-        $badge.Child = $check
-        $icon = New-Object Windows.Documents.InlineUIContainer $badge
-        $icon.BaselineAlignment = 'Center'
-        $paragraph.Inlines.Add($icon)
-        $paragraph.Inlines.Add((New-Object Windows.Documents.LineBreak))
-        $paragraph.Inlines.Add((New-Object Windows.Documents.LineBreak))
+        # 最終回答の印は、チャット表示のアイコンの右上に重ねる（New-ChatRow）。枠の中には置かない
     }
     else { $paragraph.Margin = '0' }
-    if ($Style -and $script:chatLayout) { $paragraph.Margin = '0'; $view.Document.Blocks.Add((New-ChatRow $paragraph)) }
+    if ($Style -and $script:chatLayout) { $paragraph.Margin = '0'; $view.Document.Blocks.Add((New-ChatRow $paragraph ($Style -eq 'Final'))) }
     else { $view.Document.Blocks.Add($paragraph) }
     $view.Paragraph = $paragraph
     $view.InCard = [bool]$Style
@@ -1500,8 +1481,30 @@ function Update-ChatWidth {
     foreach ($table in $script:outputView.ChatRows) { $table.Columns[1].Width = $width }
 }
 
+# 最終回答の印（強調色の丸に白いチェック）。チャット表示で、アイコンの右上に重ねる。$Size はピクセル。$Ring なら白いふちを付ける
+function New-FinalBadge([double]$Size, [bool]$Ring) {
+    $scale = $Size / 20
+    $check = New-Object Windows.Shapes.Path
+    $check.Data = [Windows.Media.Geometry]::Parse('M 5.5,10.5 L 8.8,13.8 L 14.5,7')
+    $check.RenderTransform = New-Object Windows.Media.ScaleTransform $scale, $scale
+    $check.Stroke = [Windows.Media.Brushes]::White
+    $check.StrokeThickness = 2.4
+    $check.StrokeStartLineCap = 'Round'
+    $check.StrokeEndLineCap = 'Round'
+    $check.StrokeLineJoin = 'Round'
+    $badge = New-Object Windows.Controls.Border
+    $badge.Width = $Size
+    $badge.Height = $Size
+    $badge.CornerRadius = New-Object Windows.CornerRadius ($Size / 2)
+    $badge.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'OutFinalLine')
+    if ($Ring) { $badge.BorderThickness = '1.5'; $badge.BorderBrush = [Windows.Media.Brushes]::White }
+    $badge.ToolTip = Get-Phrase 'FinalAnswer'
+    $badge.Child = $check
+    $badge
+}
+
 # Copilot の回答の行。左にキャラクターの丸いアイコン、右に回答の枠。右側は少し空けて、吹き出しらしくする
-function New-ChatRow([Windows.Documents.Paragraph]$Bubble) {
+function New-ChatRow([Windows.Documents.Paragraph]$Bubble, [bool]$Final) {
     $table = New-Object Windows.Documents.Table
     $table.CellSpacing = 0
     $table.Margin = '0,6,0,10'
@@ -1525,7 +1528,21 @@ function New-ChatRow([Windows.Documents.Paragraph]$Bubble) {
     $circle.HorizontalAlignment = 'Left'
     $circle.VerticalAlignment = 'Top'
     $circle.Child = $image
-    $avatar = New-Object Windows.Documents.TableCell (New-Object Windows.Documents.BlockUIContainer $circle)
+    # 最終回答のときは、アイコンの右上に小さなチェックを重ねる
+    $holder = New-Object Windows.Controls.Grid
+    $holder.Width = 38
+    $holder.Height = 36
+    $holder.HorizontalAlignment = 'Left'
+    $holder.VerticalAlignment = 'Top'
+    [void]$holder.Children.Add($circle)
+    if ($Final) {
+        $badge = New-FinalBadge 16 $true
+        $badge.HorizontalAlignment = 'Right'
+        $badge.VerticalAlignment = 'Top'
+        $badge.Margin = '0,-2,0,0'
+        [void]$holder.Children.Add($badge)
+    }
+    $avatar = New-Object Windows.Documents.TableCell (New-Object Windows.Documents.BlockUIContainer $holder)
     $row.Cells.Add($avatar)
     $row.Cells.Add((New-Object Windows.Documents.TableCell $Bubble))
     $group.Rows.Add($row)
