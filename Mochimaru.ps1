@@ -87,9 +87,9 @@ $Phrases = @{
     ShowLabel     = 'よぶ', '表示'
     ExitLabel     = 'おわる', '終了'
 }
+$CodeOpenLines = 0            # 回答の外のコードブロックは、この行数までは開いたまま、超えたらたたむ（0 なら 1 行でもたたむ。見出しに 1 行目が出る）
 $MaxOutputLength = 2000000     # 1 件あたりの文字数。超えたら、前のほうを捨てて $KeepOutputLength まで減らす（最後の回答は必ず残す）
 $KeepOutputLength = 1500000
-$CodeOpenLines = 3            # 回答の外のコードブロックは、この行数までは開いたまま、超えたらたたむ
 $MaxShownLength = 60000        # 番号を切り替えたときに表示する文字数（色分けに時間がかかるため）
 
 $MascotScale = 0.36      # キャラクターを表示する倍率。絵は 170×164 で描いてあり、work モードのアイコン（52）と同じくらいにする
@@ -1585,7 +1585,7 @@ function Open-CodeBlock {
     $inlines.Add($link)
     $inlines.Add($break)
     $script:outputView.Code = $block
-    Show-CodeBlock $block $true
+    if ($CodeOpenLines -gt 0) { Show-CodeBlock $block $true } else { Update-CodeBlock $block }      # たたむ決まりなら、最初からたたんでおく
 }
 
 function Add-CodeLine([string]$Line) {
