@@ -63,7 +63,7 @@ $Phrases = @{
     Launching          = '{0} を起動しているよ…', '{0} を起動しています…'
     CodeBlock          = '出力 {0} 行', '出力 {0} 行'
     OutputCut          = '…（前のほうは省略したよ。全部ほしいときは「結果をコピー」を使ってね）', '…（前の部分は省略しています。全文は「結果をコピー」で取得できます）'
-    Truncated          = '…(長いので省略したよ)', '…(長いため省略しました)'
+    Truncated          = '…(長いので、前のほうを省略したよ)', '…(長いため、前の部分を省略しました)'
     TemplateUnreadable = '定型文を読み込めなかったよ…', '定型文を読み込めませんでした。'
     TemplateKept       = "元のファイルはここに残したよ。`n{0}", "元のファイルは次の場所に残してあります。`n{0}"
     TemplateUnsaved    = '定型文を保存できなかったよ…', '定型文を保存できませんでした。'
@@ -87,7 +87,8 @@ $Phrases = @{
     ShowLabel     = 'よぶ', '表示'
     ExitLabel     = 'おわる', '終了'
 }
-$MaxOutputLength = 300000      # 1 件あたりの文字数
+$MaxOutputLength = 2000000     # 1 件あたりの文字数。超えたら、前のほうを捨てて $KeepOutputLength まで減らす（最後の回答は必ず残す）
+$KeepOutputLength = 1500000
 $CodeOpenLines = 3            # 回答の外のコードブロックは、この行数までは開いたまま、超えたらたたむ
 $MaxShownLength = 60000        # 番号を切り替えたときに表示する文字数（色分けに時間がかかるため）
 
@@ -470,7 +471,6 @@ function New-InquiryJob([hashtable]$Config, [string]$Number, [string]$Prompt) {
         HomeFile = Join-Path ([IO.Path]::GetTempPath()) "mochimaru-$([guid]::NewGuid()).txt"     # 呼び出し役が Home を書き込む
         Watch    = Get-WatchName $Config
         Started  = $false
-        Limit    = $MaxOutputLength
         State    = 'wait'
         Launch   = $launch
         Folder   = $folder
@@ -530,7 +530,6 @@ function Set-FollowUp([hashtable]$Job, [hashtable]$Config, [string]$Prompt) {
     $text = "▶ $Prompt`r`n`r`n"
     if ($Job.Output.Length) { $text = "`r`n`r`n" + $text }
     Add-JobText $Job $text
-    $Job.Limit = $Job.Output.Length + $MaxOutputLength
 }
 
 function Start-InquiryJob([hashtable]$Job) {
@@ -579,7 +578,7 @@ function Read-JobOutput([hashtable]$Job) {
         }
     }
     if ($added.Length -gt 0) { $Job.Quiet.Reset() }
-    if ($added.Length -eq 0 -or $Job.Output.Length -ge $Job.Limit) { return }
+    if ($added.Length -eq 0) { return }
     # 色の指定（SGR: ESC[...m）だけは、色分けの表示に使うので残す
     $text = [regex]::Replace($Job.Tail + $added.ToString(), '\x1b(\[(?![0-9;:]*m)[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[^\[\]])', '')
     # 末尾で途中までしか届いていない制御（ESC だけ、ESC[ の数字だけ、終わりのない ESC]）は、次に届く分とつなげる
@@ -588,8 +587,8 @@ function Read-JobOutput([hashtable]$Job) {
     if ($cut.Success) { $text = $text.Substring(0, $cut.Index) }
     $text = ConvertFrom-CopilotOutput $Job $text $false
     if ($Job.Output.Length -eq 0) { $text = $text.TrimStart() }
-    if ($Job.Output.Length + $text.Length -ge $Job.Limit) { $text += "`r`n" + (Get-Phrase 'Truncated') }
     Add-JobText $Job $text
+    Limit-JobOutput $Job
 }
 
 # ---- Copilot CLI の JSON 出力 ----
@@ -739,6 +738,25 @@ function Format-CopilotEvent([hashtable]$Job, $Record) {
         }
     }
     ''
+}
+
+# 出力が長くなりすぎたら、前のほうを捨てる。最後の回答が大事なので、新しいほうを残す。
+# コードの囲みの途中で切らないよう、ツールの実行・プロンプト・回答の始まりの行の手前で区切る
+# $From 以降で、出力を区切ってよい位置。コードの囲みの外にしか出ない、ツールの実行・プロンプト・回答の始まりの行の頭。
+# なければ行の切れ目
+function Find-OutputBoundary([string]$Text, [int]$From) {
+    $match = [regex]::new("(?m)^(● |▶ |$([regex]::Escape($AnswerStart))|$([regex]::Escape($FinalStart)))").Match($Text, $From)
+    if ($match.Success) { return $match.Index }
+    $line = $Text.IndexOf("`n", $From) + 1
+    if ($line -gt 0) { $line } else { $From }
+}
+
+function Limit-JobOutput([hashtable]$Job) {
+    if ($Job.Output.Length -le $MaxOutputLength) { return }
+    $text = $Job.Output.ToString()
+    $cut = Find-OutputBoundary $text ($text.Length - $KeepOutputLength)
+    [void]$Job.Output.Remove(0, $cut)
+    [void]$Job.Output.Insert(0, (Get-Phrase 'Truncated') + "`r`n`r`n")
 }
 
 # 子プロセスごと止める。あと片づけは Update-Job が行う
@@ -1771,8 +1789,8 @@ function Show-SelectedJob {
     if ($job) {
         $text = $job.Output.ToString()
         if ($text.Length -gt $MaxShownLength) {
-            # 行の途中から始めないよう、次の改行の後から表示する
-            $start = $text.IndexOf("`n", $text.Length - $MaxShownLength) + 1
+            # コードの囲みの途中から始めないよう、ツールの実行・プロンプト・回答の始まりの行から表示する
+            $start = Find-OutputBoundary $text ($text.Length - $MaxShownLength)
             $text = "`n" + $text.Substring($start)
             $note = New-Object Windows.Documents.Run (Get-Phrase 'OutputCut')
             $note.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'OutMuted')
