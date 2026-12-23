@@ -14,17 +14,26 @@ foreach ($mochimaruProfile in $PROFILE.AllUsersAllHosts, $PROFILE.AllUsersCurren
 # Copilot CLI など UTF-8 で出力するコマンドが文字化けしないよう、プロファイルが変えていても UTF-8 に戻す
 [Console]::OutputEncoding = $mochimaruEncoding
 
+# 案内は、アシスタントで選んだ言語で出す（MOCHIMARU_LANGUAGE。訳は lang フォルダーの <言語>.json）
+$mochimaruTexts = $null
+if ($env:MOCHIMARU_LANGUAGE -match '^[A-Za-z]+(-[A-Za-z]+)?$') {
+    try { $mochimaruTexts = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "lang\$env:MOCHIMARU_LANGUAGE.json")) | ConvertFrom-Json } catch { }
+}
+function Get-MochimaruText([string]$Text) {
+    if ($mochimaruTexts -and $mochimaruTexts.$Text) { $mochimaruTexts.$Text } else { $Text }
+}
+
 $mochimaruName, $mochimaruArguments = $mochimaruCall
 $mochimaruCommand = Get-Command -Name $mochimaruName -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $mochimaruCommand) {
-    "コマンド「$mochimaruName」が、PATH にもプロファイルにも見つかりません。"
-    "PowerShell $($PSVersionTable.PSVersion.Major) の次のプロファイルを探しました。"
+    (Get-MochimaruText 'コマンド「{0}」が、PATH にもプロファイルにも見つかりません。') -f $mochimaruName
+    (Get-MochimaruText 'PowerShell {0} の次のプロファイルを探しました。') -f $PSVersionTable.PSVersion.Major
     foreach ($mochimaruProfile in $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost) {
-        if (Test-Path -LiteralPath $mochimaruProfile) { "  あり: $mochimaruProfile" } else { "  なし: $mochimaruProfile" }
+        if (Test-Path -LiteralPath $mochimaruProfile) { (Get-MochimaruText '  あり: {0}') -f $mochimaruProfile } else { (Get-MochimaruText '  なし: {0}') -f $mochimaruProfile }
     }
-    if ($PSVersionTable.PSVersion.Major -ge 6) { 'Windows PowerShell 5.1 のプロファイルに登録したなら、config.json の powershellPath を "powershell.exe" にしてください。' }
-    else { 'PowerShell 7 のプロファイルに登録したなら、config.json の powershellPath を "pwsh.exe" にしてください。' }
-    'PATH に登録したばかりなら、アシスタントを起動し直してください。'
+    if ($PSVersionTable.PSVersion.Major -ge 6) { Get-MochimaruText 'Windows PowerShell 5.1 のプロファイルに登録したなら、config.json の powershellPath を "powershell.exe" にしてください。' }
+    else { Get-MochimaruText 'PowerShell 7 のプロファイルに登録したなら、config.json の powershellPath を "pwsh.exe" にしてください。' }
+    Get-MochimaruText 'PATH に登録したばかりなら、アシスタントを起動し直してください。'
     exit 1
 }
 
@@ -32,7 +41,7 @@ if (-not $mochimaruCommand) {
 $mochimaruPrompt = $env:MOCHIMARU_PROMPT
 if ($mochimaruPrompt) {
     if ([IO.Path]::GetExtension($mochimaruCommand.Source) -in '.cmd', '.bat' -and $mochimaruPrompt -match '[&|<>^%!"\r\n]') {
-        '.cmd / .bat のコマンドには、改行と & | < > ^ % ! " を含むプロンプトを渡せません。'
+        Get-MochimaruText '.cmd / .bat のコマンドには、改行と & | < > ^ % ! " を含むプロンプトを渡せません。'
         exit 1
     }
     # 7.3 より前の PowerShell は、外部コマンドへ渡す " をそのままでは壊してしまう

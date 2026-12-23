@@ -45,6 +45,12 @@
       </DockPanel>
     </StackPanel>
 
+    <!-- 表示する言語。config.json とは別に、選んだらすぐ切り替えて覚える。読めない言語を選んでも戻せるよう、英語も添える -->
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,20,8">
+      <TextBlock Style="{StaticResource Label}" Text="表示言語（Language）" Margin="0,0,8,0" VerticalAlignment="Center"/>
+      <ComboBox x:Name="LanguageBox" Padding="5" Width="200" HorizontalAlignment="Left" AutomationProperties.Name="表示言語（Language）"/>
+    </DockPanel>
+
     <ScrollViewer VerticalScrollBarVisibility="Auto">
       <StackPanel x:Name="Fields" Margin="0,0,12,0">
         <TextBlock Style="{StaticResource Heading}" Text="実行するもの"/>
