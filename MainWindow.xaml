@@ -64,7 +64,7 @@
 
     <Storyboard x:Key="Hop" FillBehavior="Stop">
       <DoubleAnimation Storyboard.TargetName="BodyMove" Storyboard.TargetProperty="Y"
-                       From="0" To="-18" Duration="0:0:0.18" AutoReverse="True" RepeatBehavior="2x">
+                       From="0" To="-9" Duration="0:0:0.18" AutoReverse="True" RepeatBehavior="2x">
         <DoubleAnimation.EasingFunction><QuadraticEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
       </DoubleAnimation>
     </Storyboard>
@@ -143,7 +143,8 @@
                   Padding="10,5" FontSize="12" Margin="0,10,0,0"/>
         </StackPanel>
       </Border>
-      <Path HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,82,0" Visibility="{DynamicResource Tail}"
+      <!-- 右からの位置は、キャラクターの大きさに合わせて Mochimaru.ps1 が決める -->
+      <Path x:Name="BubbleTail" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,82,0" Visibility="{DynamicResource Tail}"
             Data="M 0,0 C 4,8 4,12 2,17 C 12,14 18,8 22,0" Fill="{DynamicResource Paper}"
             Stroke="{DynamicResource Ink}" StrokeThickness="2.5" StrokeLineJoin="Round"/>
     </Grid>
