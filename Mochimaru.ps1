@@ -13,13 +13,15 @@ $PositionPath = Join-Path $DataFolder 'position.txt'
 $CharacterPath = Join-Path $DataFolder 'character.txt'
 $LayoutPath = Join-Path $DataFolder 'layout.txt'      # 進捗ウィンドウの表示（chat / log）
 $TemplatesPath = Join-Path $DataFolder 'prompts.json'
+$LanguagePath = Join-Path $DataFolder 'language.txt'      # 表示する言語（ja / en など）
+$LanguageFolder = Join-Path $AppRoot 'lang'      # 日本語の文と、その訳。<言語>.json
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'MochimaruAssistant'
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'     # 7 から起動されても 5.1 を指す
 $AutoStartCommand = '"{0}" -NoProfile -STA -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File "{1}"' -f $PowerShellExe, (Join-Path $AppRoot 'Mochimaru.ps1')
 
 # 画面に出す文言。左がキャラクター用の共通のセリフ、右が work モード用。
-# キャラクターの XAML に Say.名前 があれば、そちらを使う
+# キャラクターの XAML に Say.名前 があれば、そちらを使う。ほかの言語では、lang フォルダーの訳を使う
 $Phrases = @{
     # {0} は番号。Failed は {0} が終了コード、TimedOut は {0} が秒数で、{1} が番号
     Greeting  = 'お問い合わせ番号をおしえてね！', 'お問い合わせ番号を入力してください。'
@@ -115,6 +117,11 @@ $script:settingsLoaded = $null      # 設定画面を開いたときの、各欄
 $script:character = $null     # いま出ているもの。work モードではアイコン（$workLook）
 $script:mascot = $null       # work モードをやめたときに戻すキャラクター
 $script:tray = $null
+$script:languages = [ordered]@{}      # 選べる言語。コードごとに Name・Culture・Font・Texts
+$script:language = 'ja'
+$script:texts = @{}       # 日本語の文 → いまの言語の訳
+$script:textTargets = New-Object Collections.Generic.List[hashtable]      # 訳して置いた文字。言語を切り替えたら訳し直す
+$script:loadingLanguage = $false
 
 # ---- 設定 ----
 
@@ -248,13 +255,13 @@ function Update-SettingsView {
     if ($name) { $words += "-$name" }
     $words += '12345678'
     $name = (Get-SettingText 'promptParameterName').Trim().TrimStart('-')
-    if ($name) { $words += "-$name", '<プロンプト>' }
-    $lines = @('最初の実行　　: ' + (& $show ($words + @(Get-SettingList 'extraArguments'))))
+    if ($name) { $words += "-$name", (Get-Text '<プロンプト>') }
+    $lines = @((Get-Text '最初の実行　　: ') + (& $show ($words + @(Get-SettingList 'extraArguments'))))
     $command = (Get-SettingText 'followUpCommand').Trim()
     if ($command) {
         foreach ($entry in @('追加プロンプト', 'followUpArguments'), @('ターミナル　　', 'terminalArguments')) {
-            $words = @($command) + @(Get-SettingList $entry[1] | ForEach-Object { $_.Replace('{session}', '<会話ID>').Replace('{prompt}', '<プロンプト>') })
-            $lines += "$($entry[0]): " + (& $show $words)
+            $words = @($command) + @(Get-SettingList $entry[1] | ForEach-Object { $_.Replace('{session}', (Get-Text '<会話ID>')).Replace('{prompt}', (Get-Text '<プロンプト>')) })
+            $lines += "$(Get-Text $entry[0]): " + (& $show $words)
         }
     }
     $settingsUi.Preview.Text = $lines -join "`n"
@@ -268,7 +275,7 @@ function Test-Settings {
     if (-not $useCommand -and -not (Get-SettingText 'scriptPath').Trim()) { throw (Get-Phrase 'NeedScript') }
     foreach ($entry in @('maxParallel', '同時に動かす数'), @('timeoutSeconds', '打ち切るまでの秒数')) {
         $number = 0
-        if (-not [int]::TryParse((ConvertTo-InquiryNumber (Get-SettingText $entry[0])), [ref]$number) -or $number -lt 0) { throw (Get-Phrase 'BadNumber' $entry[1]) }
+        if (-not [int]::TryParse((ConvertTo-InquiryNumber (Get-SettingText $entry[0])), [ref]$number) -or $number -lt 0) { throw (Get-Phrase 'BadNumber' (Get-Text $entry[1])) }
     }
     try { [void](New-Object regex (Get-SettingText 'inputPattern')) }
     catch { throw (Get-Phrase 'BadPattern' $_.Exception.GetBaseException().Message) }
@@ -338,7 +345,7 @@ function Save-Settings {
 # 保存していない変更を捨ててよければ $true
 function Confirm-DiscardSettings {
     if (-not (Test-SettingsChanged)) { return $true }
-    [Windows.MessageBox]::Show($settingsWindow, (Get-Phrase 'AskDiscard'), '設定', 'YesNo', 'Question', 'No') -eq 'Yes'
+    [Windows.MessageBox]::Show($settingsWindow, (Get-Phrase 'AskDiscard'), (Get-Text '設定'), 'YesNo', 'Question', 'No') -eq 'Yes'
 }
 
 function Show-SettingsWindow {
@@ -352,7 +359,7 @@ function Show-SettingsWindow {
 
 function Select-Script {
     $dialog = New-Object Microsoft.Win32.OpenFileDialog
-    $dialog.Filter = 'スクリプトとプログラム|*.ps1;*.cmd;*.bat;*.exe|すべてのファイル|*.*'
+    $dialog.Filter = Get-Text 'スクリプトとプログラム|*.ps1;*.cmd;*.bat;*.exe|すべてのファイル|*.*'
     if ($dialog.ShowDialog($settingsWindow)) { $settingsUi.scriptPath.Text = $dialog.FileName }
 }
 
@@ -554,6 +561,7 @@ function Start-InquiryJob([hashtable]$Job) {
     $info.EnvironmentVariables['MOCHIMARU_WATCH'] = $Job.Watch
     $info.EnvironmentVariables['MOCHIMARU_FOLDER_FILE'] = $Job.HomeFile
     $info.EnvironmentVariables['MOCHIMARU_USAGE_FILE'] = $Job.UsageFile        # Copilot CLI の --usage-output-file に渡してもらう
+    $info.EnvironmentVariables['MOCHIMARU_LANGUAGE'] = $script:language       # Invoke-ProfileCommand.ps1 の案内を、同じ言語で出す
     try { [IO.File]::Delete($Job.UsageFile) } catch { }      # 前の実行の分を読まないように
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
@@ -886,7 +894,7 @@ function Submit-Number([string]$Text, [string]$Prompt) {
         return $false
     }
     $script:calls[$number] = 1 + $script:calls[$number]
-    if ($script:calls[$number] -gt 1) { $job.Label = "$number（$($script:calls[$number]) 回目）" }
+    if ($script:calls[$number] -gt 1) { $job.Label = (Get-Text '{0}（{1} 回目）') -f $number, $script:calls[$number] }
     $script:jobs.Add($job)
     Update-FollowUpPanel $config
     Add-JobRow $job
@@ -1009,8 +1017,8 @@ function Read-Template {
     $script:templates.Clear()
     if (-not (Test-Path -LiteralPath $TemplatesPath)) {
         # はじめての人向けの例。消したあとは、ファイルが残るので復活しない
-        $script:templates.Add(@{ Name = '状況をまとめて'; Text = 'この番号の状況を調べて、短くまとめてください。' })
-        $script:templates.Add(@{ Name = '原因を調べて'; Text = "この番号で起きていることの原因を調べてください。`n根拠になったログやファイルも教えてください。" })
+        $script:templates.Add(@{ Name = (Get-Text '状況をまとめて'); Text = (Get-Text 'この番号の状況を調べて、短くまとめてください。') })
+        $script:templates.Add(@{ Name = (Get-Text '原因を調べて'); Text = (Get-Text "この番号で起きていることの原因を調べてください。`n根拠になったログやファイルも教えてください。") })
         return
     }
     try {
@@ -1076,9 +1084,9 @@ function Show-TemplateMenu([Windows.Controls.TextBox]$Box, [Windows.Controls.But
         $item.ToolTip = $template.Text
     }
     if ($templateMenu.Items.Count) { [void]$templateMenu.Items.Add((New-Object Windows.Controls.Separator)) }
-    $item = Add-MenuEntry $templateMenu 'いまの文章を定型文に追加' $null { Add-CurrentPrompt }
+    $item = Add-MenuEntry $templateMenu (Get-Text 'いまの文章を定型文に追加') $null { Add-CurrentPrompt }
     $item.IsEnabled = [bool]$Box.Text.Trim()
-    [void](Add-MenuEntry $templateMenu '定型文を編集…' $null {
+    [void](Add-MenuEntry $templateMenu (Get-Text '定型文を編集…') $null {
         # メニューが閉じるときに元の窓へフォーカスを戻すので、閉じきってから開く
         [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action] { Show-TemplateWindow })
     })
@@ -1179,7 +1187,7 @@ function Remove-Template {
     $item = $templatesUi.List.SelectedItem
     if (-not $item) { return }
     if ($item.Tag.Text.Trim()) {
-        $answer = [Windows.MessageBox]::Show($templatesWindow, (Get-Phrase 'AskDelete' (Get-TemplateTitle $item.Tag)), '定型文', 'YesNo', 'Question', 'No')
+        $answer = [Windows.MessageBox]::Show($templatesWindow, (Get-Phrase 'AskDelete' (Get-TemplateTitle $item.Tag)), (Get-Text '定型文'), 'YesNo', 'Question', 'No')
         if ($answer -ne 'Yes') { return }
     }
     $index = $templatesUi.List.SelectedIndex
@@ -1197,7 +1205,7 @@ function Update-FollowUpPanel([hashtable]$Config) {
     $jobsUi.TerminalButton.Visibility = $visibility
 }
 
-# done の表示は Get-Phrase で決める
+# done の表示は Get-Phrase で決める。Text は日本語で書き、表示するときに訳す（「中止」はボタンと訳し分けるので state を付けて引く）
 $StateLooks = @{
     wait    = @{ Text = '順番待ち'; Color = '#C9B8AA' }
     run     = @{ Text = '実行中'; Color = '#F0A63A' }
@@ -1227,7 +1235,7 @@ function Add-JobRow([hashtable]$Job) {
     $item = New-Object Windows.Controls.ListBoxItem
     $item.Content = $panel
     $item.Tag = $Job
-    $item.ToolTip = "$($Job.Label)  $([datetime]::Now.ToString('HH:mm')) に受付"
+    $item.ToolTip = (Get-Text '{0}  {1} に受付') -f $Job.Label, [datetime]::Now.ToString('HH:mm')
     $Job.Row = @{ Item = $item; Dot = $dot; State = $state; Look = '' }
     # 見ている途中の結果から勝手に移らないよう、選ぶのは最初の 1 件だけ
     $jobsUi.List.Items.Insert(0, $item)
@@ -1795,23 +1803,23 @@ function Get-JobInfo([hashtable]$Job) {
     $parts = @()
     $model = $Job.Model
     if ($model.Name) { $name = $model.Name } else { $name = $model.Id }
-    if ($name) { if ($model.Auto) { $parts += "$name（Auto）" } else { $parts += $name } }
-    if ($model.Effort) { $parts += "推論 $($model.Effort)" }
+    if ($name) { if ($model.Auto) { $parts += (Get-Text '{0}（Auto）') -f $name } else { $parts += $name } }
+    if ($model.Effort) { $parts += (Get-Text '推論 {0}') -f $model.Effort }
     if ($model.Tier) { $parts += $model.Tier }
     $usage = $Job.Usage
     if ($usage) {
-        $parts += 'AI クレジット {0:0.00}' -f $usage.Credits
-        $parts += "入力 $(Format-TokenCount $usage.Input) / 出力 $(Format-TokenCount $usage.Output)"
-        if ($usage.LastInput) { $parts += "直近の入力 $(Format-TokenCount $usage.LastInput) トークン" }
+        $parts += (Get-Text 'AI クレジット {0:0.00}') -f $usage.Credits
+        $parts += (Get-Text '入力 {0} / 出力 {1}') -f (Format-TokenCount $usage.Input), (Format-TokenCount $usage.Output)
+        if ($usage.LastInput) { $parts += (Get-Text '直近の入力 {0} トークン') -f (Format-TokenCount $usage.LastInput) }
     }
     $tip = @()
     if ($model.Reason) { $tip += $model.Reason }
     if ($usage) {
-        $tip += '入力 {0:N0} トークン（うちキャッシュ {1:N0}）/ 出力 {2:N0} トークン' -f $usage.Input, $usage.Cached, $usage.Output
-        if ($usage.LastInput) { $tip += '最後の呼び出しの入力: {0:N0} トークン（いまのコンテキストの大きさの目安）' -f $usage.LastInput }
-        $tip += '使用量は、最後の実行の分です。'
+        $tip += (Get-Text '入力 {0:N0} トークン（うちキャッシュ {1:N0}）/ 出力 {2:N0} トークン') -f $usage.Input, $usage.Cached, $usage.Output
+        if ($usage.LastInput) { $tip += (Get-Text '最後の呼び出しの入力: {0:N0} トークン（いまのコンテキストの大きさの目安）') -f $usage.LastInput }
+        $tip += Get-Text '使用量は、最後の実行の分です。'
     }
-    @{ Text = ($parts -join ' ・ '); Tip = ($tip -join "`n") }
+    @{ Text = ($parts -join (Get-Text ' ・ ')); Tip = ($tip -join "`n") }
 }
 
 # 進捗ウィンドウに出力を足す。行の種類は行が届ききってから決まるので、途中までの行は仮に置いて、次に届いたら置き直す
@@ -1914,8 +1922,8 @@ function Get-OutputViewText {
 }
 
 function Get-JobStateText([hashtable]$Job) {
-    if ($Job.State -eq 'done') { $text = Get-Phrase 'DoneLabel' } else { $text = $StateLooks[$Job.State].Text }
-    if ($Job.State -eq 'fail' -and $Job.Process) { $text += "（終了コード $($Job.Process.ExitCode)）" }
+    if ($Job.State -eq 'done') { $text = Get-Phrase 'DoneLabel' } else { $text = Get-Text $StateLooks[$Job.State].Text 'state' }
+    if ($Job.State -eq 'fail' -and $Job.Process) { $text += (Get-Text '（終了コード {0}）') -f $Job.Process.ExitCode }
     if ($Job.Process) {
         $elapsed = $Job.Clock.Elapsed
         $text += '  {0}:{1:00}' -f [int][Math]::Floor($elapsed.TotalMinutes), $elapsed.Seconds
@@ -1935,10 +1943,10 @@ function Update-JobView {
     $waiting = @($script:jobs | Where-Object { $_.State -eq 'wait' }).Count
     $running = @($script:jobs | Where-Object { Test-ActiveJob $_ }).Count - $waiting
     $ended = $script:jobs.Count - $waiting - $running
-    $summary = "実行中 $running・待ち $waiting・終了 $ended"
+    $summary = (Get-Text '実行中 {0}・待ち {1}・終了 {2}') -f $running, $waiting, $ended
     if ($jobsUi.Summary.Text -ne $summary) {
         $jobsUi.Summary.Text = $summary
-        $ui.JobsButton.Content = "進捗を見る（$summary）"
+        $ui.JobsButton.Content = (Get-Text '進捗を見る（{0}）') -f $summary
     }
     if ($script:jobs.Count) { $ui.JobsButton.Visibility = 'Visible' } else { $ui.JobsButton.Visibility = 'Collapsed' }
     $jobsUi.ClearButton.IsEnabled = $ended -gt 0
@@ -1990,7 +1998,7 @@ function Show-SelectedJob {
     }
     if ($job) { $jobsUi.FollowInput.Text = $job.Draft } else { $jobsUi.FollowInput.Clear() }      # 書きかけを別の番号へ送らないよう、番号ごとに持つ
     if ($job -and (Test-ActiveJob $job)) { $jobsUi.Output.ScrollToEnd() } else { $jobsUi.Output.ScrollToHome() }
-    $jobsUi.CopyButton.Content = '結果をコピー'
+    $jobsUi.CopyButton.Content = Get-Text '結果をコピー'
     Update-JobView
 }
 
@@ -2062,7 +2070,7 @@ function Show-Message([string]$Text, [string]$Face, [string]$Detail) {
     $ui.Message.Text = $Text
     $ui.Result.Text = $Detail
     $ui.Result.ScrollToHome()
-    $ui.CopyButton.Content = '結果をコピー'
+    $ui.CopyButton.Content = Get-Text '結果をコピー'
     if ($Detail) { $ui.ResultPanel.Visibility = 'Visible' } else { $ui.ResultPanel.Visibility = 'Collapsed' }
     foreach ($name in 'Normal', 'Happy', 'Sad') {
         if ($name -eq $Face) { $visibility = 'Visible' } else { $visibility = 'Collapsed' }
@@ -2077,7 +2085,7 @@ function Get-Phrase([string]$Name, $Value, [string]$Number) {
     $phrase = $null
     if ($script:character) { $phrase = $script:character.Art.Resources["Say.$Name"] }
     if (-not $phrase) { $phrase = $Phrases[$Name][[int](Test-WorkMode)] }
-    [string]::Format($phrase, [string]$Value, $Number)
+    [string]::Format((Get-Text $phrase), [string]$Value, $Number)
 }
 
 # キャラクターが WorkMotion を持っていれば、処理中だけ動かす
@@ -2102,7 +2110,7 @@ function Update-PromptPanel {
     $ui.PromptPanel.Visibility = 'Collapsed'
     try {
         $config = Get-AppConfig
-        $ui.Hint.Text = $config.inputHint
+        $ui.Hint.Text = Get-Text $config.inputHint      # 付属の例のままなら訳す
         if (-not [string]::IsNullOrWhiteSpace($config.promptParameterName)) { $ui.PromptPanel.Visibility = 'Visible' }
     }
     catch { $ui.Hint.Text = '' }   # 詳細は実行時に伝える
@@ -2128,12 +2136,12 @@ function Get-Character {
     param([string]$Path)
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $AppRoot $Path) -Filter *.xaml | Sort-Object Name) {
         try { $art = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText($file.FullName)) }
-        catch { throw "キャラクターを読み込めないよ: $($file.Name)`n$($_.Exception.Message)" }
+        catch { throw ((Get-Text "キャラクターを読み込めないよ: {0}`n{1}") -f $file.Name, $_.Exception.Message) }
         foreach ($part in $CharacterParts) {
-            if ($null -eq $art.FindName($part)) { throw "キャラクターに $part が足りないよ: $($file.Name)" }
+            if ($null -eq $art.FindName($part)) { throw ((Get-Text 'キャラクターに {0} が足りないよ: {1}') -f $part, $file.Name) }
         }
         $art.CacheMode = New-Object Windows.Media.BitmapCache 2     # 描き直しを減らして待機中の負荷を下げる
-        # Palette.番号.表示名 を番号順に並べる（無ければ空）
+        # Palette.番号.表示名 を番号順に並べる（無ければ空）。表示名は日本語のまま覚え、表示するときに訳す
         $palettes = @($art.Resources.Keys | Where-Object { "$_" -like 'Palette.*' } | Sort-Object | ForEach-Object {
             @{ Name = "$_".Split([char[]]'.', 3)[2]; Brushes = $art.Resources[$_] }
         })
@@ -2148,7 +2156,7 @@ function Set-Color([string]$Name) {
         foreach ($key in @($palette.Brushes.Keys)) { $script:character.Art.Resources[$key] = $palette.Brushes[$key] }
         $script:character.Color = $palette.Name
     }
-    foreach ($item in $colorMenu.DropDownItems) { $item.Checked = $item.Text -eq $script:character.Color }
+    foreach ($item in $colorMenu.DropDownItems) { $item.Checked = $item.Tag -eq $script:character.Color }
     if ($window.IsLoaded) {
         $window.UpdateLayout()
         $jobsWindow.Icon = New-CharacterImage
@@ -2188,15 +2196,11 @@ function Set-Character([string]$Id, [string]$Color) {
     $ui.Character.Height = [Math]::Round($next.Art.Height * $scale)
     # 吹き出しのしっぽを、キャラクターの真上に向ける（しっぽの幅は 22）
     $ui.BubbleTail.Margin = New-Object Windows.Thickness 0, 0, ([Math]::Max(12, 10 + $ui.Character.Width / 2 - 11)), 0
-    $window.Title = $next.Name
+    $window.Title = Get-Text $next.Name
     if (Test-WorkMode) { Set-Theme 'work' } else { Set-Theme 'mascot'; $script:mascot = $next }
     $workItem.Checked = Test-WorkMode
     foreach ($item in $characterMenu.DropDownItems) { $item.Checked = $item.Tag -eq $next.Id }
-    $colorMenu.DropDownItems.Clear()
-    foreach ($palette in $next.Palettes) {
-        $colorMenu.DropDownItems.Add($palette.Name).add_Click({ Set-Color $this.Text; Save-Character })
-    }
-    $colorMenu.Visible = $next.Palettes.Count -gt 0
+    Update-ColorMenu
     if (-not $Color) { $Color = $next.Color }
     # 言葉づかいが変わるときは、前の文を残さない
     if ($wasWork -ne (Test-WorkMode)) { Show-Message (Get-Phrase 'Greeting') 'Normal' '' }
@@ -2231,6 +2235,17 @@ function Set-Theme([string]$Name) {
     Update-JobView
 }
 
+function Update-ColorMenu {
+    $colorMenu.DropDownItems.Clear()
+    foreach ($palette in $script:character.Palettes) {
+        $item = $colorMenu.DropDownItems.Add((Get-Text $palette.Name))
+        $item.Tag = $palette.Name
+        $item.Checked = $palette.Name -eq $script:character.Color
+        $item.add_Click({ Set-Color $this.Tag; Save-Character })
+    }
+    $colorMenu.Visible = $script:character.Palettes.Count -gt 0
+}
+
 function Switch-WorkMode {
     if (Test-WorkMode) { Set-Character $script:mascot.Id $script:mascot.Color } else { Set-Character $workLook.Id }
     Save-Character
@@ -2253,7 +2268,7 @@ function Restore-Character {
 }
 
 function Update-TrayIcon {
-    $tray.Text = "$($script:character.Name)アシスタント"
+    $tray.Text = (Get-Text '{0}アシスタント') -f (Get-Text $script:character.Name)
     $tray.Icon = New-CharacterIcon (New-CharacterImage)
 }
 
@@ -2299,6 +2314,134 @@ function Restore-Position {
     }
     $window.Left = $left
     $window.Top = $top
+}
+
+# ---- 言語 ----
+
+# 選べる言語。日本語は書いてある文字のまま。ほかは lang フォルダーの <コード>.json に、日本語の文 → 訳 を書く。
+# _name は一覧に出す名前、_culture は文字の形を選ぶための言語、_font は先に使うフォント
+function Get-Languages {
+    $list = [ordered]@{ ja = @{ Name = '日本語'; Culture = 'ja-JP'; Font = ''; Texts = @{} } }
+    foreach ($file in Get-ChildItem -LiteralPath $LanguageFolder -Filter *.json -ErrorAction SilentlyContinue | Sort-Object Name) {
+        try { $json = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json } catch { continue }      # 壊れた訳は一覧に出さない
+        $texts = New-Object Collections.Hashtable ([StringComparer]::Ordinal)
+        foreach ($property in $json.PSObject.Properties) {
+            if ($property.Name -notlike '_*' -and $property.Value) { $texts[$property.Name] = [string]$property.Value }
+        }
+        $name = [string]$json._name
+        if (-not $name) { $name = $file.BaseName }
+        $list[$file.BaseName] = @{ Name = $name; Culture = [string]$json._culture; Font = [string]$json._font; Texts = $texts }
+    }
+    $list
+}
+
+# 日本語の文を、いまの言語に訳す。訳が無ければそのまま。同じ文を場面で訳し分けるときは、訳の側に「文@場面」で書く
+function Get-Text([string]$Text, [string]$Context) {
+    if ($Context) { $found = $script:texts["$Text@$Context"]; if ($found) { return $found } }
+    $found = $script:texts[$Text]
+    if ($found) { $found } else { $Text }
+}
+
+# Windows の表示言語に近いもの。選んだことがなければ、これで始める。
+# Windows PowerShell 5.1 の CurrentUICulture は、5.1 に日本語の案内が入っていないと en-US になるので、ユーザーの言語設定を先に見る
+function Get-DefaultLanguage {
+    $name = ''
+    try { $name = @((Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\International\User Profile' -Name Languages -ErrorAction Stop).Languages)[0] } catch { }
+    if (-not $name) { $name = [Globalization.CultureInfo]::InstalledUICulture.Name }
+    if (-not $name) { $name = [Globalization.CultureInfo]::CurrentUICulture.Name }
+    if ($name -like 'ja*') { $code = 'ja' }
+    elseif ($name -match '^zh-(TW|HK|MO|Hant)') { $code = 'zh-Hant' }
+    elseif ($name -like 'zh*') { $code = 'zh-Hans' }
+    elseif ($name -like 'ko*') { $code = 'ko' }
+    else { $code = 'en' }
+    if ($script:languages.Contains($code)) { $code } else { 'ja' }
+}
+
+# 文字を置いて、言語を切り替えたときに訳し直せるよう覚えておく。Property は依存関係プロパティか、プロパティの名前
+function Set-UiText($Target, $Property, [string]$Source) {
+    $entry = @{ Target = $Target; Property = $Property; Source = $Source; Shown = $null }
+    $script:textTargets.Add($entry)
+    Update-UiText $entry
+}
+
+function Update-UiText([hashtable]$Entry) {
+    if ($Entry.Property -is [Windows.DependencyProperty]) { $now = $Entry.Target.GetValue($Entry.Property) } else { $now = $Entry.Target.($Entry.Property) }
+    if ($null -ne $Entry.Shown -and -not ([string]$now -ceq $Entry.Shown)) { return }      # あとから別の文字に変えたものは、変えた側が訳す
+    $text = Get-Text $Entry.Source
+    if ($Entry.Property -is [Windows.DependencyProperty]) { $Entry.Target.SetValue($Entry.Property, $text) } else { $Entry.Target.($Entry.Property) = $text }
+    $Entry.Shown = $text
+}
+
+# XAML に日本語で書いた文字（ラベル・ボタン・ツールチップ・読み上げ用の名前・タイトル）を、すべて覚える
+$TextProperties = @([Windows.Controls.TextBlock]::TextProperty, [Windows.Controls.ContentControl]::ContentProperty, [Windows.Controls.HeaderedContentControl]::HeaderProperty,
+    [Windows.FrameworkElement]::ToolTipProperty, [Windows.Automation.AutomationProperties]::NameProperty, [Windows.Window]::TitleProperty)
+function Register-WindowText([Windows.DependencyObject]$Root) {
+    $stack = New-Object Collections.Stack
+    $stack.Push($Root)
+    while ($stack.Count) {
+        $node = $stack.Pop()
+        foreach ($property in $TextProperties) {
+            $value = $node.ReadLocalValue($property)
+            if ($value -is [string] -and $value -match '[^\x00-\x7f]') { Set-UiText $node $property $value }
+        }
+        foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($node)) { if ($child -is [Windows.DependencyObject]) { $stack.Push($child) } }
+    }
+}
+
+# 言語に合うフォントを先頭に足す。等幅の欄は、等幅のフォントを先頭のままにする
+function Join-Font([string]$Base) {
+    $font = $script:languages[$script:language].Font
+    if (-not $font) { return $Base }
+    if ($Base -like 'Consolas,*') { return 'Consolas, ' + $font + ',' + $Base.Substring(9) }
+    "$font, $Base"
+}
+
+function Update-LanguageLook {
+    $culture = $script:languages[$script:language].Culture
+    if (-not $culture) { $culture = $script:language }
+    $language = [Windows.Markup.XmlLanguage]::GetLanguage($culture)
+    foreach ($target in $window, $jobsWindow, $templatesWindow, $settingsWindow, $templateMenu) { $target.Language = $language }
+    foreach ($name in @($themes.Keys)) { $themes[$name]['UiFont'] = [Windows.Media.FontFamily](New-Object Windows.Media.FontFamily (Join-Font $baseFonts[$name])) }      # 型を付けないと PowerShell の包みのまま入り、使えない
+    foreach ($entry in $fontTargets) { $entry.Target.FontFamily = New-Object Windows.Media.FontFamily (Join-Font $entry.Base) }
+    $templateMenu.FontFamily = $themes['mascot']['UiFont']
+}
+
+function Set-Language([string]$Code) {
+    if (-not $script:languages.Contains($Code)) { $Code = 'ja' }
+    $greeted = $ui.Message.Text -eq (Get-Phrase 'Greeting')
+    $script:language = $Code
+    $script:texts = $script:languages[$Code].Texts
+    Update-LanguageLook
+    foreach ($entry in $script:textTargets) { Update-UiText $entry }
+    $window.Title = Get-Text $script:character.Name
+    Update-ColorMenu
+    # 状態の文字と件数は、変わったときだけ書きかえるので、いったん空にして作り直させる
+    foreach ($job in $script:jobs) { $job.Row.Look = '' }
+    $jobsUi.Summary.Text = ''
+    if (Test-WorkMode) { Set-Theme 'work' } else { Set-Theme 'mascot' }
+    if ($greeted) { $ui.Message.Text = Get-Phrase 'Greeting' }
+    Update-PromptPanel
+    if ($script:tray) { Update-TrayIcon }
+    if ($settingsWindow.IsVisible) { Update-SettingsView }
+    if ($jobsWindow.IsVisible) { Show-SelectedJob }      # たたんだ見出しなども、新しい言語で描き直す
+    $script:loadingLanguage = $true
+    $settingsUi.LanguageBox.SelectedItem = @($settingsUi.LanguageBox.Items | Where-Object { $_.Tag -eq $Code })[0]
+    $script:loadingLanguage = $false
+}
+
+function Save-Language {
+    try {
+        [void](New-Item -ItemType Directory -Force $DataFolder)
+        [IO.File]::WriteAllText($LanguagePath, $script:language)
+    }
+    catch { }       # 覚えられなくても、次は Windows の言語で始まるだけ
+}
+
+function Restore-Language {
+    $code = ''
+    try { if (Test-Path -LiteralPath $LanguagePath) { $code = [IO.File]::ReadAllText($LanguagePath).Trim() } } catch { }
+    if (-not $script:languages.Contains($code)) { $code = Get-DefaultLanguage }
+    Set-Language $code
 }
 
 # ---- 常駐 ----
@@ -2354,7 +2497,7 @@ function Exit-Assistant {
     $active = @($script:jobs | Where-Object { Test-ActiveJob $_ }).Count
     if ($script:jobs.Count) {
         if ($active) { $question = Get-Phrase 'AskStop' $active } else { $question = Get-Phrase 'AskExit' }
-        $answer = [Windows.MessageBox]::Show($question, $script:character.Name, 'YesNo', 'Question', 'No')
+        $answer = [Windows.MessageBox]::Show($question, (Get-Text $script:character.Name), 'YesNo', 'Question', 'No')
         if ($answer -ne 'Yes') { return }
         $timer.Stop()
         # 待っている分を先に取り消し、止めたすきに始まらないようにする
@@ -2397,7 +2540,7 @@ $templateTimer.add_Tick({ Complete-TemplateEdit })
 $settingsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'SettingsWindow.xaml')))
 $settingsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $settingsUi = @{}
-foreach ($name in @($SettingKinds.Keys) + 'Fields', 'UseCommand', 'UseScript', 'BrowseButton', 'Preview', 'Status', 'SaveButton', 'FileButton') {
+foreach ($name in @($SettingKinds.Keys) + 'Fields', 'UseCommand', 'UseScript', 'BrowseButton', 'Preview', 'Status', 'SaveButton', 'FileButton', 'LanguageBox') {
     $settingsUi[$name] = $settingsWindow.FindName($name)
 }
 Clear-OutputView
@@ -2407,32 +2550,57 @@ foreach ($name in 'RemoteSigned', 'AllSigned', 'Unrestricted', 'Bypass') { [void
 $themes = @{}
 foreach ($name in 'mascot', 'work') { $themes[$name] = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot "themes\$name.xaml"))) }
 
+# 言語。日本語で組み立ててから、選んだ言語に切り替える（Restore-Language）
+$script:languages = Get-Languages
+$baseFonts = @{}
+foreach ($name in $themes.Keys) { $baseFonts[$name] = $themes[$name]['UiFont'].Source }
+$fontTargets = foreach ($target in $jobsUi.Output, $ui.Result, $settingsUi.Preview) { @{ Target = $target; Base = $target.FontFamily.Source } }
+foreach ($target in $window, $jobsWindow, $templatesWindow, $settingsWindow) { Register-WindowText $target }
+foreach ($code in $script:languages.Keys) {
+    $item = New-Object Windows.Controls.ComboBoxItem
+    $item.Content = $script:languages[$code].Name
+    $item.Tag = $code
+    [void]$settingsUi.LanguageBox.Items.Add($item)
+}
+$settingsUi.LanguageBox.SelectedIndex = 0
+$settingsUi.LanguageBox.add_SelectionChanged({
+    if ($script:loadingLanguage -or -not $settingsUi.LanguageBox.SelectedItem) { return }
+    Set-Language $settingsUi.LanguageBox.SelectedItem.Tag
+    Save-Language
+})
+
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [timespan]::FromMilliseconds(300)
 $timer.add_Tick({ Update-Job })
 
 $menu = New-Object Windows.Forms.ContextMenuStrip
-$toggleItem = $menu.Items.Add('かくす')
+# 右クリックのメニュー。文字は言語を切り替えたときに訳し直す
+function Add-TrayMenuItem($Items, [string]$Text) {
+    $item = $Items.Add($Text)
+    Set-UiText $item 'Text' $Text
+    $item
+}
+$toggleItem = $menu.Items.Add('かくす')      # 開くたびに決める
 $toggleItem.add_Click({ if ($window.IsVisible) { $window.Hide() } else { Show-Bubble } })
-$menu.Items.Add('進捗を見る').add_Click({ Show-JobWindow $true })
-$menu.Items.Add('定型文を編集').add_Click({ Show-TemplateWindow })
-$characterMenu = $menu.Items.Add('キャラクター')
-$colorMenu = $menu.Items.Add('いろ')
+(Add-TrayMenuItem $menu.Items '進捗を見る').add_Click({ Show-JobWindow $true })
+(Add-TrayMenuItem $menu.Items '定型文を編集').add_Click({ Show-TemplateWindow })
+$characterMenu = Add-TrayMenuItem $menu.Items 'キャラクター'
+$colorMenu = Add-TrayMenuItem $menu.Items 'いろ'
 $characters = @(Get-Character 'characters')
-if ($characters.Count -eq 0) { throw 'characters フォルダーにキャラクターがいないよ。' }
+if ($characters.Count -eq 0) { throw (Get-Text 'characters フォルダーにキャラクターがいないよ。') }
 $workLook = Get-Character 'themes\work-icon.xaml'
 foreach ($entry in $characters) {
-    $item = $characterMenu.DropDownItems.Add($entry.Name)
+    $item = Add-TrayMenuItem $characterMenu.DropDownItems $entry.Name
     $item.Tag = $entry.Id
     $item.add_Click({ Set-Character $this.Tag; Save-Character })
 }
-$workItem = $menu.Items.Add('work モード')
+$workItem = Add-TrayMenuItem $menu.Items 'work モード'
 $workItem.add_Click({ Switch-WorkMode })
-$menu.Items.Add('設定').add_Click({ Show-SettingsWindow })
-$autoStartItem = $menu.Items.Add('Windows と一緒に起動する')
+(Add-TrayMenuItem $menu.Items '設定').add_Click({ Show-SettingsWindow })
+$autoStartItem = Add-TrayMenuItem $menu.Items 'Windows と一緒に起動する'
 $autoStartItem.add_Click({ Switch-AutoStart })
 [void]$menu.Items.Add('-')
-$exitItem = $menu.Items.Add('おわる')
+$exitItem = $menu.Items.Add('おわる')      # Set-Theme で決める
 $exitItem.add_Click({ Exit-Assistant })
 $menu.add_Opening({
     if ($window.IsVisible) { $toggleItem.Text = Get-Phrase 'HideLabel' } else { $toggleItem.Text = Get-Phrase 'ShowLabel' }
@@ -2550,6 +2718,7 @@ try {
 
     Move-OldData
     Restore-Position
+    Restore-Language
     Restore-Character
     Restore-Layout
     $window.Show()
@@ -2564,7 +2733,7 @@ try {
 }
 catch {
     # コンソールを隠して動かすので、起動時の失敗はダイアログで知らせる
-    [void][Windows.MessageBox]::Show((Get-Phrase 'Crashed' $_.Exception.Message), 'もちまる', 'OK', 'Error')
+    [void][Windows.MessageBox]::Show((Get-Phrase 'Crashed' $_.Exception.Message), (Get-Text 'もちまる'), 'OK', 'Error')
     exit 1
 }
 finally {
