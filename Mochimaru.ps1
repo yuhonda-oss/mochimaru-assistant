@@ -1483,10 +1483,9 @@ function Update-ChatWidth {
 
 # 最終回答の印（強調色の丸に白いチェック）。チャット表示で、アイコンの右上に重ねる。$Size はピクセル。$Ring なら白いふちを付ける
 function New-FinalBadge([double]$Size, [bool]$Ring) {
-    $scale = $Size / 20
+    # チェックは 20×20 の台紙に描き、台紙ごとバッジの大きさに縮める（絵だけを縮めると、枠に切り取られて形が崩れる）
     $check = New-Object Windows.Shapes.Path
-    $check.Data = [Windows.Media.Geometry]::Parse('M 5.5,10.5 L 8.8,13.8 L 14.5,7')
-    $check.RenderTransform = New-Object Windows.Media.ScaleTransform $scale, $scale
+    $check.Data = [Windows.Media.Geometry]::Parse('M 5.5,10.3 L 8.7,13.5 L 14.5,7')
     $check.Stroke = [Windows.Media.Brushes]::White
     $check.StrokeThickness = 2.4
     $check.StrokeStartLineCap = 'Round'
@@ -1499,7 +1498,14 @@ function New-FinalBadge([double]$Size, [bool]$Ring) {
     $badge.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'OutFinalLine')
     if ($Ring) { $badge.BorderThickness = '1.5'; $badge.BorderBrush = [Windows.Media.Brushes]::White }
     $badge.ToolTip = Get-Phrase 'FinalAnswer'
-    $badge.Child = $check
+    $board = New-Object Windows.Controls.Canvas
+    $board.Width = 20
+    $board.Height = 20
+    [void]$board.Children.Add($check)
+    $fit = New-Object Windows.Controls.Viewbox
+    $fit.Stretch = 'Uniform'
+    $fit.Child = $board
+    $badge.Child = $fit
     $badge
 }
 
