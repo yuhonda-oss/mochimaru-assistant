@@ -11,6 +11,7 @@
   "timeoutSeconds": 3600,
   "maxParallel": 5,
   "outputEncoding": "",
+  "folderOpener": "explorer",
   "followUpCommand": "",
   "followUpArguments": ["--resume={session}", "--prompt={prompt}"],
   "terminalArguments": ["--resume={session}"]
