@@ -79,6 +79,7 @@ $Phrases = @{
     RunLabel      = 'おねがい', '実行'
     PromptHint    = 'プロンプト（なくてもOK）', 'プロンプト（任意）'
     FolderLabel   = 'フォルダーをひらく', 'フォルダーを開く'
+    CodeLabel     = 'VS Code でひらく', 'VS Code で開く'
     TerminalLabel = 'ターミナルでひらく', 'ターミナルで開く'
     ClearHistoryLabel = '履歴をクリア', '履歴をクリア'
     AskClearHistory = 'この番号の出力を消す？Copilot との会話は残るから、追加のプロンプトで続けられるよ。', 'この番号の出力を消去しますか？Copilot との会話は残るため、追加のプロンプトで続けられます。'
@@ -164,6 +165,7 @@ function Read-Config {
         followUpArguments = @('--resume={session}', '--prompt={prompt}')
         terminalArguments = @('--resume={session}')
         outputEncoding  = ''
+        folderOpener    = 'explorer'      # 「フォルダーをひらく」で使うアプリ。explorer / vscode
     }
     if (-not (Test-Path -LiteralPath $configPath)) { throw (Get-Phrase 'NoConfig' $configPath) }
     try { $json = [IO.File]::ReadAllText($configPath) | ConvertFrom-Json }
@@ -190,12 +192,16 @@ function Get-AppConfig {
 $SettingKinds = [ordered]@{
     command = 'text'; scriptPath = 'text'; parameterName = 'text'; promptParameterName = 'text'; extraArguments = 'list'
     inputPattern = 'text'; inputHint = 'text'; powershellPath = 'text'; executionPolicy = 'choice'
-    timeoutSeconds = 'number'; maxParallel = 'number'; outputEncoding = 'text'
+    timeoutSeconds = 'number'; maxParallel = 'number'; outputEncoding = 'text'; folderOpener = 'option'
     followUpCommand = 'text'; followUpArguments = 'list'; terminalArguments = 'list'
 }
 
 function Get-SettingText([string]$Name) {
-    if ($SettingKinds[$Name] -eq 'choice') { [string]$settingsUi[$Name].SelectedItem } else { $settingsUi[$Name].Text }
+    switch ($SettingKinds[$Name]) {
+        'choice' { [string]$settingsUi[$Name].SelectedItem }
+        'option' { [string]$settingsUi[$Name].SelectedItem.Tag }      # 表示は訳した名前、値は Tag
+        default { $settingsUi[$Name].Text }
+    }
 }
 
 # 1 行に 1 つずつ書かれた引数。空の行は数えない
@@ -233,6 +239,16 @@ function Import-Settings {
                 $box.SelectedItem = [string]$config[$name]
             }
             'list' { $box.Text = @($config[$name]) -join "`r`n" }
+            'option' {
+                # VS Code が入っていなければ選べないようにし、エクスプローラーを選んでおく
+                $codeItem = @($box.Items | Where-Object { $_.Tag -eq 'vscode' })[0]
+                $codeItem.IsEnabled = [bool](Find-VSCode)
+                if ($codeItem.IsEnabled) { $settingsUi.FolderOpenerHelp.Text = Get-Text '「フォルダーをひらく」で使うアプリです。' }
+                else { $settingsUi.FolderOpenerHelp.Text = Get-Text 'VS Code が見つからないため、選べません。' }
+                $item = @($box.Items | Where-Object { $_.Tag -eq [string]$config[$name] -and $_.IsEnabled })[0]
+                if (-not $item) { $item = $box.Items[0] }
+                $box.SelectedItem = $item
+            }
             default { $box.Text = [string]$config[$name] }
         }
     }
@@ -316,6 +332,7 @@ function Save-Settings {
                 'list' { $config[$name] = @(Get-SettingList $name) }
                 'number' { $config[$name] = [int](ConvertTo-InquiryNumber $now[$name]) }
                 'choice' { $config[$name] = $now[$name] }
+                'option' { $config[$name] = $now[$name] }
                 default { $config[$name] = $now[$name].Trim() }
             }
         }
@@ -340,6 +357,7 @@ function Save-Settings {
     $script:maxParallel = [int]$config.maxParallel
     Update-PromptPanel
     Update-FollowUpPanel $config
+    Update-FolderButton
 }
 
 # 保存していない変更を捨ててよければ $true
@@ -991,14 +1009,41 @@ function Clear-JobHistory {
     Show-SelectedJob
 }
 
+# VS Code の本体（Code.exe）の場所。入っていなければ空
+function Find-VSCode {
+    foreach ($path in (Join-Path $env:LOCALAPPDATA 'Programs\Microsoft VS Code\Code.exe'), (Join-Path $env:ProgramFiles 'Microsoft VS Code\Code.exe')) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+    }
+    # 別の場所に入れた人は、PATH の code（bin\code.cmd）の 1 つ上にある
+    $command = Get-Command code.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) {
+        $path = Join-Path (Split-Path -Parent (Split-Path -Parent $command.Source)) 'Code.exe'
+        if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+    }
+    ''
+}
+
+# 「フォルダーをひらく」で使うアプリ。VS Code を選んでいても、見つからなければエクスプローラー
+function Get-FolderApp {
+    $choice = 'explorer'
+    try { $choice = [string](Read-Config).folderOpener } catch { }
+    if ($choice -eq 'vscode' -and (Find-VSCode)) { 'vscode' } else { 'explorer' }
+}
+
+function Update-FolderButton {
+    if ((Get-FolderApp) -eq 'vscode') { $jobsUi.FolderButton.Content = Get-Phrase 'CodeLabel' } else { $jobsUi.FolderButton.Content = Get-Phrase 'FolderLabel' }
+}
+
 function Open-JobFolder {
     $job = Get-SelectedJob
     if (-not $job -or -not $job.Started) { return }
     try {
         $folder = Get-JobFolder $job
         if (-not (Test-Path -LiteralPath $folder -PathType Container)) { throw (Get-Phrase 'NoFolder' $folder) }
-        # Start-Process は [ ] を含むフォルダーを扱えないことがあるので、エクスプローラーに直接渡す
-        $info = New-Object Diagnostics.ProcessStartInfo (Join-Path $env:SystemRoot 'explorer.exe'), (ConvertTo-QuotedArgument $folder)
+        # Start-Process は [ ] を含むフォルダーを扱えないことがあるので、アプリに直接渡す
+        $app = Join-Path $env:SystemRoot 'explorer.exe'
+        if ((Get-FolderApp) -eq 'vscode') { $app = Find-VSCode }
+        $info = New-Object Diagnostics.ProcessStartInfo $app, (ConvertTo-QuotedArgument $folder)
         $info.UseShellExecute = $true
         [void][Diagnostics.Process]::Start($info)
     }
@@ -2252,7 +2297,7 @@ function Set-Theme([string]$Name) {
     $ui.PromptHint.Text = Get-Phrase 'PromptHint'
     $jobsUi.SendButton.ToolTip = Get-Phrase 'SendLabel'
     [Windows.Automation.AutomationProperties]::SetName($jobsUi.SendButton, (Get-Phrase 'SendLabel'))
-    $jobsUi.FolderButton.Content = Get-Phrase 'FolderLabel'
+    Update-FolderButton
     $jobsUi.TerminalButton.Content = Get-Phrase 'TerminalLabel'
     $jobsUi.ClearHistoryButton.Content = Get-Phrase 'ClearHistoryLabel'
     $jobsUi.ClearButton.Content = Get-Phrase 'ClearLabel'
@@ -2565,12 +2610,18 @@ $templateTimer.add_Tick({ Complete-TemplateEdit })
 $settingsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot 'SettingsWindow.xaml')))
 $settingsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $settingsUi = @{}
-foreach ($name in @($SettingKinds.Keys) + 'Fields', 'UseCommand', 'UseScript', 'BrowseButton', 'Preview', 'Status', 'SaveButton', 'FileButton', 'LanguageBox') {
+foreach ($name in @($SettingKinds.Keys) + 'Fields', 'UseCommand', 'UseScript', 'BrowseButton', 'Preview', 'Status', 'SaveButton', 'FileButton', 'LanguageBox', 'FolderOpenerHelp') {
     $settingsUi[$name] = $settingsWindow.FindName($name)
 }
 Clear-OutputView
 foreach ($name in 'pwsh.exe', 'powershell.exe') { [void]$settingsUi.powershellPath.Items.Add($name) }
 foreach ($name in 'RemoteSigned', 'AllSigned', 'Unrestricted', 'Bypass') { [void]$settingsUi.executionPolicy.Items.Add($name) }
+foreach ($entry in @('explorer', 'エクスプローラー'), @('vscode', 'VS Code')) {
+    $item = New-Object Windows.Controls.ComboBoxItem
+    $item.Content = $entry[1]
+    $item.Tag = $entry[0]
+    [void]$settingsUi.folderOpener.Items.Add($item)
+}
 
 $themes = @{}
 foreach ($name in 'mascot', 'work') { $themes[$name] = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $AppRoot "themes\$name.xaml"))) }

@@ -156,6 +156,14 @@
           <TextBlock Style="{StaticResource Help}" Text="文字化けするときだけ指定します。例: utf-8"/>
           </StackPanel>
         </DockPanel>
+        <DockPanel Margin="0,0,0,10">
+          <TextBlock Style="{StaticResource Label}" Text="フォルダーをひらくアプリ"/>
+          <StackPanel>
+          <!-- 選択肢は Mochimaru.ps1 が入れる。VS Code が入っていなければ、VS Code は選べない -->
+          <ComboBox x:Name="folderOpener" Padding="5" Width="200" HorizontalAlignment="Left" AutomationProperties.Name="フォルダーをひらくアプリ"/>
+          <TextBlock x:Name="FolderOpenerHelp" Style="{StaticResource Help}" Text="「フォルダーをひらく」で使うアプリです。"/>
+          </StackPanel>
+        </DockPanel>
       </StackPanel>
     </ScrollViewer>
   </DockPanel>
