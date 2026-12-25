@@ -1932,6 +1932,30 @@ function Get-JobStateText([hashtable]$Job) {
 }
 
 # 一覧・ボタン・キャラクターの動きを、いまの状態に合わせる
+# 処理中の印（出力の左下で点が弾む）。チャット表示ではキャラクターのアイコンも付ける。
+# 印が最後の行に重ならないよう、出ている間は本文の下を空ける
+$TypingSpace = 40
+function Set-Typing([bool]$On) {
+    $typing = $jobsUi.Typing
+    if ($script:chatLayout) { $avatar = 'Visible' } else { $avatar = 'Collapsed' }
+    if ($jobsUi.TypingAvatar.Visibility -ne $avatar) { $jobsUi.TypingAvatar.Visibility = $avatar }
+    $space = 0
+    if ($On) { $space = $TypingSpace }
+    $document = $jobsUi.Output.Document
+    if ($document.PagePadding.Bottom -ne $space) { $document.PagePadding = New-Object Windows.Thickness 0, 0, 0, $space }      # 番号を切り替えると出力欄が作り直されるので、毎回たしかめる
+    if ($On -eq ($typing.Visibility -eq 'Visible')) { return }
+    $motion = $typing.Resources['TypingMotion']
+    if ($On) {
+        $typing.Visibility = 'Visible'
+        $motion.Begin($typing, $true)
+        if ($jobsUi.Output.VerticalOffset + $jobsUi.Output.ViewportHeight -ge $jobsUi.Output.ExtentHeight - $space - 4) { $jobsUi.Output.ScrollToEnd() }
+    }
+    else {
+        $motion.Stop($typing)
+        $typing.Visibility = 'Collapsed'
+    }
+}
+
 function Update-JobView {
     foreach ($job in $script:jobs) {
         $text = Get-JobStateText $job
@@ -1966,6 +1990,7 @@ function Update-JobView {
     $jobsUi.RetryButton.IsEnabled = $null -ne $selected -and -not $active
     $jobsUi.ClearHistoryButton.IsEnabled = $null -ne $selected -and -not $active -and $selected.Output.Length -gt 0
     $jobsUi.CopyButton.IsEnabled = $null -ne $selected
+    Set-Typing ($active -and $jobsWindow.IsVisible)
     $jobsUi.FolderButton.IsEnabled = $null -ne $selected -and $selected.Started
     if ($jobsUi.FolderButton.IsEnabled) { $tip = Get-JobFolder $selected } else { $tip = $null }
     if ($jobsUi.FolderButton.ToolTip -ne $tip) { $jobsUi.FolderButton.ToolTip = $tip }
@@ -2522,7 +2547,7 @@ $jobsWindow = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Pa
 $jobsWindow.Resources['PillButton'] = $window.Resources['PillButton']
 $jobsUi = @{}
 foreach ($name in 'List', 'Summary', 'Title', 'Output', 'StopButton', 'RetryButton', 'CopyButton', 'ClearButton',
-    'TerminalButton', 'FolderButton', 'FollowTemplateButton', 'ChatToggle', 'ClearHistoryButton', 'JobInfo', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
+    'TerminalButton', 'FolderButton', 'FollowTemplateButton', 'ChatToggle', 'ClearHistoryButton', 'JobInfo', 'Typing', 'TypingAvatar', 'FollowPanel', 'FollowInput', 'FollowHint', 'SendButton') {
     $jobsUi[$name] = $jobsWindow.FindName($name)
 }
 

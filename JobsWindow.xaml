@@ -66,9 +66,43 @@
     </StackPanel>
     <Border Grid.Column="2" Grid.Row="1" Background="{DynamicResource Soft}" CornerRadius="{DynamicResource Radius}" Padding="10,8">
       <!-- 中身は Mochimaru.ps1 が行ごとに色を付けて入れる。たたんだコードの見出しをクリックできるよう IsDocumentEnabled にする -->
+      <Grid>
       <RichTextBox x:Name="Output" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Ink}"
                    FontSize="13" FontFamily="Yu Gothic UI, Meiryo" Padding="0" IsDocumentEnabled="True"
                    VerticalScrollBarVisibility="Auto" AutomationProperties.Name="出力"/>
+      <!-- 処理中の印。チャットアプリの「入力中」のように、点が順に弾む。出力の左下に重ね、そのぶん本文の下を空ける -->
+      <StackPanel x:Name="Typing" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,2"
+                  Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="処理中">
+        <StackPanel.Resources>
+          <!-- 3 つ弾んだあと、少し休む（Duration が 1 回分の長さ） -->
+          <Storyboard x:Key="TypingMotion" Duration="0:0:1.1" RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="Dot1Move" Storyboard.TargetProperty="Y" From="0" To="-4" Duration="0:0:0.3" AutoReverse="True" BeginTime="0:0:0"/>
+            <DoubleAnimation Storyboard.TargetName="Dot2Move" Storyboard.TargetProperty="Y" From="0" To="-4" Duration="0:0:0.3" AutoReverse="True" BeginTime="0:0:0.15"/>
+            <DoubleAnimation Storyboard.TargetName="Dot3Move" Storyboard.TargetProperty="Y" From="0" To="-4" Duration="0:0:0.3" AutoReverse="True" BeginTime="0:0:0.3"/>
+            <DoubleAnimation Storyboard.TargetName="Dot1" Storyboard.TargetProperty="Opacity" From="0.4" To="1" Duration="0:0:0.3" AutoReverse="True" BeginTime="0:0:0"/>
+            <DoubleAnimation Storyboard.TargetName="Dot2" Storyboard.TargetProperty="Opacity" From="0.4" To="1" Duration="0:0:0.3" AutoReverse="True" BeginTime="0:0:0.15"/>
+            <DoubleAnimation Storyboard.TargetName="Dot3" Storyboard.TargetProperty="Opacity" From="0.4" To="1" Duration="0:0:0.3" AutoReverse="True" BeginTime="0:0:0.3"/>
+          </Storyboard>
+        </StackPanel.Resources>
+        <Border x:Name="TypingAvatar" Width="28" Height="28" CornerRadius="14" Background="White" BorderBrush="{DynamicResource Line}"
+                BorderThickness="1" Margin="0,0,8,0" VerticalAlignment="Bottom">
+          <Image Source="{DynamicResource Avatar}" Margin="2"/>
+        </Border>
+        <Border Background="White" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="12" Padding="12,9,12,7" VerticalAlignment="Bottom">
+          <StackPanel Orientation="Horizontal">
+            <Ellipse x:Name="Dot1" Width="7" Height="7" Fill="{DynamicResource Muted}" Opacity="0.4">
+              <Ellipse.RenderTransform><TranslateTransform x:Name="Dot1Move"/></Ellipse.RenderTransform>
+            </Ellipse>
+            <Ellipse x:Name="Dot2" Width="7" Height="7" Fill="{DynamicResource Muted}" Opacity="0.4" Margin="5,0,0,0">
+              <Ellipse.RenderTransform><TranslateTransform x:Name="Dot2Move"/></Ellipse.RenderTransform>
+            </Ellipse>
+            <Ellipse x:Name="Dot3" Width="7" Height="7" Fill="{DynamicResource Muted}" Opacity="0.4" Margin="5,0,0,0">
+              <Ellipse.RenderTransform><TranslateTransform x:Name="Dot3Move"/></Ellipse.RenderTransform>
+            </Ellipse>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+      </Grid>
     </Border>
     <!-- 使っているモデルと使用量。出力欄のすぐ下に出す。JSON モードのときだけ -->
     <TextBlock x:Name="JobInfo" Grid.Column="2" Grid.Row="2" FontSize="11.5" Foreground="{DynamicResource Muted}" Margin="4,6,4,0"
