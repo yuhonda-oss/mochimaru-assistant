@@ -107,7 +107,6 @@ $script:maxParallel = 0
 $script:calls = @{}       # 番号ごとの、受け付けた回数
 $script:working = $false
 $script:jobsOpened = $false
-$script:imeBefore = $null
 $script:chatLayout = $true      # 進捗ウィンドウの出力をチャットのように並べる
 $script:outputView = $null      # 進捗ウィンドウの出力欄の、色分けの途中経過
 $script:templates = New-Object Collections.Generic.List[hashtable]      # 定型文。Name と Text
@@ -2106,26 +2105,6 @@ function Test-SendKey([Windows.Input.KeyEventArgs]$KeyEvent) {
     $KeyEvent.Key -eq [Windows.Input.Key]::Return -and $KeyEvent.KeyboardDevice.Modifiers -eq [Windows.Input.ModifierKeys]::None
 }
 
-# Ctrl+Space で日本語入力を切り替える。IME の設定で割り当てていても WPF の入力欄では効かないことがあるため、
-# Ctrl を押したときから状態が変わっていなければ、こちらで切り替える
-function Update-ImeByKey([Windows.Input.KeyEventArgs]$KeyEvent) {
-    if ($KeyEvent.IsRepeat) { return }
-    if ($KeyEvent.Key -in [Windows.Input.Key]::LeftCtrl, [Windows.Input.Key]::RightCtrl) {
-        $script:imeBefore = [Windows.Input.InputMethod]::Current.ImeState
-    }
-    elseif ($KeyEvent.Key -eq [Windows.Input.Key]::Space -and $KeyEvent.KeyboardDevice.Modifiers -eq [Windows.Input.ModifierKeys]::Control) {
-        $KeyEvent.Handled = $true       # 空白が入力されないようにする
-        [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action] {
-            $ime = [Windows.Input.InputMethod]::Current
-            if ($ime.ImeState -eq $script:imeBefore) {
-                if ($ime.ImeState -eq [Windows.Input.InputMethodState]::On) { $ime.ImeState = [Windows.Input.InputMethodState]::Off }
-                else { $ime.ImeState = [Windows.Input.InputMethodState]::On }
-            }
-            $script:imeBefore = $ime.ImeState
-        })
-    }
-}
-
 function Copy-ToClipboard([string]$Text, $Button) {
     try {
         [Windows.Clipboard]::SetDataObject($Text, $true)
@@ -2723,7 +2702,6 @@ $jobsUi.FollowInput.add_TextChanged({
     if ($jobsUi.FollowInput.Text) { $jobsUi.FollowHint.Visibility = 'Collapsed' } else { $jobsUi.FollowHint.Visibility = 'Visible' }
 })
 $jobsUi.FollowInput.add_PreviewKeyDown({
-    Update-ImeByKey $_
     if (Test-SendKey $_) { $_.Handled = $true; if (-not $_.IsRepeat) { Send-FollowUp } }
 })
 $jobsWindow.add_Closing({ $_.Cancel = $true; $jobsWindow.Hide() })      # 閉じても処理は続く
@@ -2742,7 +2720,6 @@ $templatesUi.AddButton.add_Click({ New-Template })
 $templatesUi.DeleteButton.add_Click({ Remove-Template })
 foreach ($box in $templatesUi.NameBox, $templatesUi.TextBox) {
     $box.add_TextChanged({ Update-EditedTemplate })
-    $box.add_PreviewKeyDown({ Update-ImeByKey $_ })
 }
 $templatesWindow.add_Closing({ $_.Cancel = $true; Complete-TemplateEdit; $templatesWindow.Hide() })
 # 欄のどれかが変わったら見本を作り直す。選択欄の Text が決まったあとになるよう、少し遅らせる
@@ -2754,13 +2731,11 @@ $settingsUi.UseScript.add_Click($settingsChanged)
 $settingsUi.BrowseButton.add_Click({ Select-Script })
 $settingsUi.SaveButton.add_Click({ Save-Settings })
 $settingsUi.FileButton.add_Click({ if (Confirm-DiscardSettings) { $settingsWindow.Hide(); Open-Config } })
-$settingsWindow.add_PreviewKeyDown({ Update-ImeByKey $_ })
 $settingsWindow.add_Closing({ $_.Cancel = $true; if (Confirm-DiscardSettings) { $settingsWindow.Hide() } })
 $ui.PromptInput.add_TextChanged({
     if ($ui.PromptInput.Text) { $ui.PromptHint.Visibility = 'Collapsed' } else { $ui.PromptHint.Visibility = 'Visible' }
 })
 $ui.PromptInput.add_PreviewKeyDown({
-    Update-ImeByKey $_
     if (Test-SendKey $_) { $_.Handled = $true; if (-not $_.IsRepeat) { Invoke-RunButton } }
 })
 $window.add_PreviewKeyDown({ if ($_.Key -eq 'Escape') { Hide-Bubble } })
