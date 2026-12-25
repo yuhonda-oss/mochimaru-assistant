@@ -287,5 +287,6 @@
   "{1}、{0}秒まったけど終わらないワン…いったん止めたワン。": "I waited {0} seconds but {1} isn't done, woof… I stopped it for now, woof.",
   "定型文、おぼえたワン！": "Template learned, woof!",
   "くぅん…実行できないワン。設定を見てほしいワン。": "Whine… I can't run it, woof. Please check the settings, woof.",
+  "処理中": "Working",
   "お問い合わせ": "Inquiry"
 }
